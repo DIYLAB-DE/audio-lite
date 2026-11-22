@@ -1,0 +1,54 @@
+{
+  "name": "audio-lite",
+  "version": "0.2.0",
+  "description": "Audio playback library for Arduino on ESP32-S3 and ESP32-P4, using ESP-IDF internals. Shared decoders, streaming and separate PCM hooks with an optional output mixer.",
+  "keywords": "audio, i2s, esp32, esp32-s3, esp32-p4, mp3, aac, m4a, flac, vorbis, wav, streaming",
+  "authors": [
+    {
+      "name": "schreibfaul1",
+      "url": "https://github.com/schreibfaul1/ESP32-audioI2S"
+    },
+    {
+      "name": "audio-lite",
+      "maintainer": true
+    }
+  ],
+  "license": "GPL-3.0",
+  "dependencies": {},
+  "frameworks": [
+    "arduino"
+  ],
+  "platforms": "espressif32",
+  "headers": "Audio.h",
+  "build": {
+    "srcDir": "src",
+    "includeDir": "src"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DIYLAB-DE/audio-lite.git"
+  },
+  "export": {
+    "include": [
+      "src/",
+      "library.json",
+      "README.md",
+      "LICENSE",
+      "LICENSES/",
+      "docs/README.md",
+      "docs/GETTING_STARTED.md",
+      "docs/API.md",
+      "docs/UPSTREAM.md",
+      "docs/PROVENANCE.md",
+      "docs/LICENSES.md",
+      "docs/LIMITATIONS.md",
+      "docs/releases/v0.2.0.md",
+      "EXAMPLES/",
+      "CHANGELOG.md"
+    ],
+    "exclude": [
+      "EXAMPLES/**/.pio/**",
+      "EXAMPLES/**/include/config.local.h"
+    ]
+  }
+}
