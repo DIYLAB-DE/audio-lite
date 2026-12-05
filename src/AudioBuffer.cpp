@@ -46,7 +46,7 @@ AudioBuffer::AudioBuffer()
 }
 
 /**
- * @brief Releases the semaphore. Storage is released by its owner.
+ * @brief Releases the semaphore. The owned PSRAM storage is released with its member.
  */
 AudioBuffer::~AudioBuffer()
 {
@@ -67,14 +67,14 @@ size_t AudioBuffer::init()
 
     if (!m_buffer.alloc(m_mainBuffSize + m_resBuffSize, "AudioBuffer"))
     {
-        ESP_LOGE(TAG, "AudioBuffer: %zu Bytes im PSRAM nicht verfügbar", m_mainBuffSize + m_resBuffSize);
+        ESP_LOGE(TAG, "AudioBuffer: %zu bytes of PSRAM unavailable", m_mainBuffSize + m_resBuffSize);
         return 0;
     }
 
     m_mutex = xSemaphoreCreateBinary();
     if (!m_mutex)
     {
-        ESP_LOGE(TAG, "AudioBuffer: Semaphor konnte nicht angelegt werden");
+        ESP_LOGE(TAG, "AudioBuffer: semaphore could not be created");
         m_buffer.reset();
         return 0;
     }
@@ -99,7 +99,7 @@ size_t AudioBuffer::getBufsize()
 }
 
 /**
- * @brief Sets the maximum block size.
+ * @brief Sets the maximum decoder block size.
  */
 void AudioBuffer::setMaxBlocksize(uint32_t mbs)
 {
@@ -134,7 +134,7 @@ size_t AudioBuffer::freeSpace()
         if (m_isFull)
             return 0;
 
-        ESP_LOGE(TAG, "freeSpace: writePtr == readPtr, aber weder leer noch voll (w %zu, r %zu)", static_cast<size_t>(m_writePtr - m_startPtr), static_cast<size_t>(m_readPtr - m_startPtr));
+        ESP_LOGE(TAG, "freeSpace: writePtr == readPtr, but neither empty nor full (w %zu, r %zu)", static_cast<size_t>(m_writePtr - m_startPtr), static_cast<size_t>(m_readPtr - m_startPtr));
     }
 
     if (m_readPtr < m_writePtr)
@@ -171,7 +171,7 @@ size_t AudioBuffer::bufferFilled()
             filled = m_mainBuffSize;
             goto end;
         }
-        ESP_LOGE(TAG, "bufferFilled: writePtr == readPtr, aber weder leer noch voll (w %zu, r %zu)", static_cast<size_t>(m_writePtr - m_startPtr), static_cast<size_t>(m_readPtr - m_startPtr));
+        ESP_LOGE(TAG, "bufferFilled: writePtr == readPtr, but neither empty nor full (w %zu, r %zu)", static_cast<size_t>(m_writePtr - m_startPtr), static_cast<size_t>(m_readPtr - m_startPtr));
     }
 
     if (m_readPtr < m_writePtr)
@@ -242,7 +242,7 @@ size_t AudioBuffer::writeSpace()
         goto end;
     }
 
-    ESP_LOGE(TAG, "writeSpace: writePtr == readPtr, aber weder leer noch voll (w %zu, r %zu)", static_cast<size_t>(m_writePtr - m_startPtr), static_cast<size_t>(m_readPtr - m_startPtr));
+    ESP_LOGE(TAG, "writeSpace: writePtr == readPtr, but neither empty nor full (w %zu, r %zu)", static_cast<size_t>(m_writePtr - m_startPtr), static_cast<size_t>(m_readPtr - m_startPtr));
 
 end:
     xSemaphoreGive(m_mutex);
@@ -290,7 +290,7 @@ size_t AudioBuffer::readSpace()
         goto end;
     }
 
-    ESP_LOGE(TAG, "readSpace: writePtr == readPtr, aber weder leer noch voll (w %zu, r %zu)", static_cast<size_t>(m_writePtr - m_startPtr), static_cast<size_t>(m_readPtr - m_startPtr));
+    ESP_LOGE(TAG, "readSpace: writePtr == readPtr, but neither empty nor full (w %zu, r %zu)", static_cast<size_t>(m_writePtr - m_startPtr), static_cast<size_t>(m_readPtr - m_startPtr));
 
 end:
     xSemaphoreGive(m_mutex);
@@ -315,18 +315,18 @@ void AudioBuffer::bytesWritten(size_t bw)
         goto end;
 
     if (bw > m_writeSpace)
-        ESP_LOGE(TAG, "bytesWritten: bw %zu größer als der erfragte writeSpace %zu", bw, m_writeSpace);
+        ESP_LOGE(TAG, "bytesWritten: bw %zu exceeds the queried writeSpace %zu", bw, m_writeSpace);
 
     if (m_writePtr < m_readPtr && m_writePtr + bw > m_readPtr)
     {
-        ESP_LOGE(TAG, "bytesWritten: writePtr überholt readPtr (w %zu, r %zu, bw %zu)", static_cast<size_t>(m_writePtr - m_startPtr), static_cast<size_t>(m_readPtr - m_startPtr), bw);
+        ESP_LOGE(TAG, "bytesWritten: writePtr overtakes readPtr (w %zu, r %zu, bw %zu)", static_cast<size_t>(m_writePtr - m_startPtr), static_cast<size_t>(m_readPtr - m_startPtr), bw);
         m_writePtr = m_readPtr;
         goto end;
     }
 
     if (m_writePtr + bw > m_buffEnd)
     {
-        ESP_LOGE(TAG, "bytesWritten: writePtr überläuft buffEnd (w %zu, end %zu, bw %zu)", static_cast<size_t>(m_writePtr - m_startPtr), static_cast<size_t>(m_buffEnd - m_startPtr), bw);
+        ESP_LOGE(TAG, "bytesWritten: writePtr overruns buffEnd (w %zu, end %zu, bw %zu)", static_cast<size_t>(m_writePtr - m_startPtr), static_cast<size_t>(m_buffEnd - m_startPtr), bw);
         m_writePtr = m_buffEnd;
         goto end;
     }
@@ -356,14 +356,14 @@ void AudioBuffer::bytesWasRead(size_t br)
 
     if (m_readSpace < br)
     {
-        ESP_LOGE(TAG, "bytesWasRead: br %zu größer als der erfragte readSpace %zu", br, m_readSpace);
+        ESP_LOGE(TAG, "bytesWasRead: br %zu exceeds the queried readSpace %zu", br, m_readSpace);
         vTaskDelay(OVERRUN_THROTTLE_TICKS);
         goto end;
     }
 
     if (m_readPtr < m_writePtr && m_readPtr + br > m_writePtr)
     {
-        ESP_LOGE(TAG, "bytesWasRead: readPtr überholt writePtr (r %zu, w %zu, br %zu)", static_cast<size_t>(m_readPtr - m_startPtr), static_cast<size_t>(m_writePtr - m_startPtr), br);
+        ESP_LOGE(TAG, "bytesWasRead: readPtr overtakes writePtr (r %zu, w %zu, br %zu)", static_cast<size_t>(m_readPtr - m_startPtr), static_cast<size_t>(m_writePtr - m_startPtr), br);
         m_readPtr = m_writePtr;
         vTaskDelay(OVERRUN_THROTTLE_TICKS);
         goto end;
@@ -371,7 +371,7 @@ void AudioBuffer::bytesWasRead(size_t br)
 
     if (m_readPtr + br > m_buffEnd)
     {
-        ESP_LOGE(TAG, "bytesWasRead: readPtr überläuft buffEnd (r %zu, end %zu, br %zu)", static_cast<size_t>(m_readPtr - m_startPtr), static_cast<size_t>(m_buffEnd - m_startPtr), br);
+        ESP_LOGE(TAG, "bytesWasRead: readPtr overruns buffEnd (r %zu, end %zu, br %zu)", static_cast<size_t>(m_readPtr - m_startPtr), static_cast<size_t>(m_buffEnd - m_startPtr), br);
         m_readPtr = m_buffEnd;
         vTaskDelay(OVERRUN_THROTTLE_TICKS);
         goto end;

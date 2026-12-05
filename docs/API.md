@@ -2,11 +2,13 @@
 
 [Home](../README.md) · [Documentation](README.md) · [Getting started](GETTING_STARTED.md) · [Examples](../EXAMPLES/README.md) · [Upstream differences](UPSTREAM.md)
 
-The public interface is declared in [Audio.h](../src/Audio.h). PCM effect contracts are in [AudioOutputMixer.h](../src/AudioOutputMixer.h). This page describes the `0.2.0` API. Upstream examples may call methods that are private or absent in this fork.
+The public interface is declared in [Audio.h](../src/Audio.h). PCM effect contracts are in [AudioOutputMixer.h](../src/AudioOutputMixer.h). This page describes the `0.3.0` API. Upstream examples may call methods that are private or absent in this fork.
 
 ## Execution model
 
 Keep one active `Audio` object in internal RAM. A host task calls `loop()` and serializes all playback/configuration calls. An internal audio task decodes and writes PCM. Internal locks do not make arbitrary concurrent API calls safe.
+
+After the header of a local file has been parsed, an internal reader task keeps the input buffer filled. It runs on the audio-task core with a priority below the audio task and reads at most `AUDIO_FILE_READER_CHUNK_SIZE` bytes at a time, 32768 by default. The sustained read rate of a local file therefore no longer depends on how often `loop()` runs. The reader accesses the mounted filesystem concurrently with other application tasks, as ESP-IDF FATFS, SPIFFS and LittleFS permit. An application lock held around `loop()` does not cover these reads. `stopSong()`, seeks and source switches wait for at most one running read. Unmount the filesystem only after `stopSong()` has closed the file. `AUDIO_FILE_READER_TASK=0` restores reads in `loop()`.
 
 PCM hooks and effect methods run in the audio task. **Do not allocate, log, wait, perform filesystem/network work or call playback controls there.** Use preallocated bounded storage and synchronize shared application state. Register effects before audio task startup.
 
@@ -21,9 +23,9 @@ Most `audio_info_callback` events are queued and dispatched by `loop()`. `evt_lo
 | `setOutputEffect(AudioOutputEffect &effect)` | Registers the optional final effect before `setPinout()`. Reserves 2048 bytes of PSRAM. Returns false if registration is too late or allocation fails. |
 | `setConnectionTimeout(httpMs, tlsMs)` | Connection timeouts in milliseconds. A zero argument leaves that timeout unchanged. |
 | `connecttohost(url, user = nullptr, pwd = nullptr)` | Replaces the source with HTTP/HTTPS playback. Optional Basic authentication. Successful connection setup is not decoder validation. |
-| `connecttoFS(path)` | Opens a mounted VFS path with a recognized extension. Container and decoder validation follow during playback. |
-| `loop()` | Services input, parser state and queued events. Call frequently, also when paused or idle. |
-| `stopSong()` | Stops the current source. Returns a resume byte position where available, otherwise zero. The internal task and effect remain active. |
+| `connecttoFS(path)` | Opens a mounted VFS path with a recognized extension. Container and decoder validation follow during playback. After header parsing, the reader task performs all refills. |
+| `loop()` | Services web input, local header parsing, seeks, EOF handling, parser state and queued events. Call frequently, also when paused or idle. |
+| `stopSong()` | Stops the current source. Returns the decoder-based playback time in seconds at the moment of the call, zero when unknown. A local file is closed even while paused, after a running read has completed. The internal tasks and effect remain active. |
 | `pauseResume()` | Toggles supported playback modes. **True means the toggle was accepted**, not that playback is now paused. Pending PCM is discarded on pause. |
 | `isRunning()` | Reads the playback-enabled flag. False while paused or stopped. A source may remain open. This is not proof of audible output. |
 | `setTimeOffset(int seconds)` | Requests a relative seek in a local or seekable web file. Requires running playback and known bitrate. True means accepted, not completed. |
@@ -49,7 +51,7 @@ Seeking uses Xing mapping, native-FLAC duration mapping or a bitrate-based estim
 | Method | Unit and interpretation |
 | --- | --- |
 | `getFileSize()` | Source bytes, zero when unknown. |
-| `getAudioFilePosition()` | Encoded file position in bytes, after subtracting buffered input. Pending PCM can still put it ahead of audible playback. |
+| `getAudioFilePosition()` | Encoded file position in bytes, after subtracting buffered input. Pending PCM can still put it ahead of audible playback. For a local file it can momentarily be off by up to one reader block, because position and buffer fill are sampled separately. |
 | `getAudioCurrentTime()` | Decoder-based seconds, not an I2S playback-head timestamp. |
 | `getAudioFileDuration()` | Seconds, zero when unknown. Metadata or bitrate estimates may determine the value. |
 | `getSampleRate()` | Source Hz, before optional output resampling. May be read in the visualizer to identify the block's rate. |

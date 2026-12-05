@@ -47,20 +47,20 @@ bool TcpSocket::applySocketOptions()
 
     if (lwip_setsockopt(m_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0)
     {
-        ESP_LOGE(TAG, "SO_RCVTIMEO fehlgeschlagen, errno %d", errno);
+        ESP_LOGE(TAG, "SO_RCVTIMEO failed, errno %d", errno);
         return false;
     }
 
     if (lwip_setsockopt(m_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) < 0)
     {
-        ESP_LOGE(TAG, "SO_SNDTIMEO fehlgeschlagen, errno %d", errno);
+        ESP_LOGE(TAG, "SO_SNDTIMEO failed, errno %d", errno);
         return false;
     }
 
     // Without TCP_NODELAY, the stack may buffer short request headers for up to 200 ms.
     int flag = 1;
     if (lwip_setsockopt(m_fd, IPPROTO_TCP, TCP_NODELAY, &flag, sizeof(flag)) < 0)
-        ESP_LOGW(TAG, "TCP_NODELAY fehlgeschlagen, errno %d", errno);
+        ESP_LOGW(TAG, "TCP_NODELAY failed, errno %d", errno);
 
     return true;
 }
@@ -72,7 +72,7 @@ bool TcpSocket::connect(const char *host, uint16_t port, uint32_t timeoutMs)
 {
     if (!host || host[0] == '\0')
     {
-        ESP_LOGE(TAG, "connect ohne Hostnamen");
+        ESP_LOGE(TAG, "connect without a host name");
         return false;
     }
 
@@ -87,7 +87,7 @@ bool TcpSocket::connect(const char *host, uint16_t port, uint32_t timeoutMs)
     const int written = snprintf(portStr, sizeof(portStr), "%u", static_cast<unsigned>(port));
     if (written < 0 || static_cast<size_t>(written) >= sizeof(portStr))
     {
-        ESP_LOGE(TAG, "Port %u nicht darstellbar", static_cast<unsigned>(port));
+        ESP_LOGE(TAG, "Port %u cannot be formatted", static_cast<unsigned>(port));
         return false;
     }
 
@@ -99,14 +99,14 @@ bool TcpSocket::connect(const char *host, uint16_t port, uint32_t timeoutMs)
     struct addrinfo *res = nullptr;
     if (lwip_getaddrinfo(host, portStr, &hints, &res) != 0 || !res)
     {
-        ESP_LOGE(TAG, "Namensauflösung fehlgeschlagen: %s", host);
+        ESP_LOGE(TAG, "Name resolution failed: %s", host);
         return false;
     }
 
     m_fd = lwip_socket(res->ai_family, res->ai_socktype, res->ai_protocol);
     if (m_fd == SOCKET_INVALID)
     {
-        ESP_LOGE(TAG, "socket() fehlgeschlagen, errno %d", errno);
+        ESP_LOGE(TAG, "socket() failed, errno %d", errno);
         lwip_freeaddrinfo(res);
         return false;
     }
@@ -120,7 +120,7 @@ bool TcpSocket::connect(const char *host, uint16_t port, uint32_t timeoutMs)
 
     if (rc < 0 && errno != EINPROGRESS)
     {
-        ESP_LOGE(TAG, "connect(%s:%u) fehlgeschlagen, errno %d", host, static_cast<unsigned>(port), errno);
+        ESP_LOGE(TAG, "connect(%s:%u) failed, errno %d", host, static_cast<unsigned>(port), errno);
         stop();
         return false;
     }
@@ -138,7 +138,7 @@ bool TcpSocket::connect(const char *host, uint16_t port, uint32_t timeoutMs)
         rc = lwip_select(m_fd + 1, nullptr, &writeSet, nullptr, &tv);
         if (rc <= 0)
         {
-            ESP_LOGE(TAG, "Zeitgrenze beim Verbinden mit %s:%u nach %u ms", host, static_cast<unsigned>(port), static_cast<unsigned>(effectiveTimeout));
+            ESP_LOGE(TAG, "Connect to %s:%u timed out after %u ms", host, static_cast<unsigned>(port), static_cast<unsigned>(effectiveTimeout));
             stop();
             return false;
         }
@@ -147,7 +147,7 @@ bool TcpSocket::connect(const char *host, uint16_t port, uint32_t timeoutMs)
         socklen_t soErrorLen = sizeof(soError);
         if (lwip_getsockopt(m_fd, SOL_SOCKET, SO_ERROR, &soError, &soErrorLen) < 0 || soError != 0)
         {
-            ESP_LOGE(TAG, "Verbindung zu %s:%u abgewiesen, SO_ERROR %d", host, static_cast<unsigned>(port), soError);
+            ESP_LOGE(TAG, "Connection to %s:%u refused, SO_ERROR %d", host, static_cast<unsigned>(port), soError);
             stop();
             return false;
         }
@@ -162,7 +162,7 @@ bool TcpSocket::connect(const char *host, uint16_t port, uint32_t timeoutMs)
         return false;
     }
 
-    ESP_LOGI(TAG, "Verbunden mit %s:%u", host, static_cast<unsigned>(port));
+    ESP_LOGI(TAG, "Connected to %s:%u", host, static_cast<unsigned>(port));
     return true;
 }
 
@@ -280,7 +280,7 @@ int TcpSocket::read(uint8_t *buf, size_t len)
     if (errno == EAGAIN || errno == EWOULDBLOCK)
         return 0;
 
-    ESP_LOGE(TAG, "recv fehlgeschlagen, errno %d", errno);
+    ESP_LOGE(TAG, "recv failed, errno %d", errno);
     return -1;
 }
 
@@ -306,11 +306,11 @@ int TcpSocket::print(const char *str)
 
         if (rc < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
         {
-            ESP_LOGE(TAG, "Zeitgrenze beim Senden nach %u von %u Bytes", static_cast<unsigned>(sent), static_cast<unsigned>(total));
+            ESP_LOGE(TAG, "Send timed out after %u of %u bytes", static_cast<unsigned>(sent), static_cast<unsigned>(total));
             return -1;
         }
 
-        ESP_LOGE(TAG, "send fehlgeschlagen, errno %d", errno);
+        ESP_LOGE(TAG, "send failed, errno %d", errno);
         return -1;
     }
 

@@ -40,7 +40,7 @@ namespace {
         return elapsed > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(elapsed);
     }
 
-    // Only the audio task writes these values. Readers never reset them,
+    // Only the audio task raises these values. Only the AUDIO_LITE_DIAG line in loop() resets maxima,
     // so an atomic load/store is sufficient for maxima without a compare-exchange loop.
     void timingMaximum(std::atomic<uint32_t>& maximum, uint32_t value) {
         if (value > maximum.load(std::memory_order_relaxed))
@@ -97,6 +97,24 @@ constexpr size_t AUDIO_STACK_SIZE = 4000;
 StaticTask_t __attribute__((unused)) xAudioTaskBuffer;
 StackType_t __attribute__((unused)) xAudioStack[AUDIO_STACK_SIZE];
 
+#if AUDIO_FILE_READER_TASK
+constexpr UBaseType_t FILE_READER_PRIORITY = 1; ///< Below the audio task (2), so decoding and I2S output always preempt storage reads.
+
+/**
+ * @brief Converts milliseconds to at least one tick, so a wait never degenerates into a busy loop.
+ */
+constexpr TickType_t fileReaderTicks(uint32_t ms) {
+    return pdMS_TO_TICKS(ms) > 0 ? pdMS_TO_TICKS(ms) : 1;
+}
+constexpr TickType_t FILE_READER_IDLE_TICKS = fileReaderTicks(50); ///< No file to read. enableFileReader() wakes the task earlier.
+constexpr TickType_t FILE_READER_POLL_TICKS = fileReaderTicks(5);  ///< Buffer full, paused, seek pending or file end. 5 ms is far below the input reserve.
+constexpr TickType_t FILE_READER_RETRY_TICKS = fileReaderTicks(20); ///< Read failed. Retry without loading the card or CPU.
+
+// Static allocations for the local-file reader task, reserved before it starts.
+StaticTask_t __attribute__((unused)) xFileReaderTaskBuffer;
+StackType_t __attribute__((unused)) xFileReaderStack[AUDIO_FILE_READER_STACK_SIZE];
+#endif
+
 // ===================================================================
 // Construction and decoder management.
 // ===================================================================
@@ -110,6 +128,7 @@ Audio::Audio(uint8_t i2sPort) {
     m_mutexPlayAudioData = xSemaphoreCreateMutex();
     m_mutexAudioTask = xSemaphoreCreateMutex();
     m_mutexAudioTaskIsDecoding = xSemaphoreCreateMutex();
+    m_mutexFileIo = xSemaphoreCreateMutex();
 
     m_i2sItems.i2s_num = i2sPort;
 }
@@ -128,6 +147,7 @@ Audio::~Audio() {
     vSemaphoreDelete(m_mutexPlayAudioData);
     vSemaphoreDelete(m_mutexAudioTask);
     vSemaphoreDelete(m_mutexAudioTaskIsDecoding);
+    vSemaphoreDelete(m_mutexFileIo);
 }
 
 /**
@@ -238,7 +258,7 @@ void Audio::zeroI2Sbuff() {
  * @brief Stops playback and resets state fields to their initial values.
  */
 void Audio::setDefaults() {
-    stopSong();
+    stopSong(); // Closes any local file and revokes reader ownership, so the buffer below is reset without a writer.
     initInBuff(); // Allocate the input buffer if necessary.
 
     m_inBuff.reset();
@@ -2190,7 +2210,7 @@ int Audio::readID3Header(uint8_t* data, size_t len) {
             return m_ID3Hdr.remainingHeaderBytes;
         } // Discard.
     }
-    if (m_controlCounter == MP3_XING) { //  exist another ID3tag?
+    if (m_controlCounter == MP3_XING) { // Does another ID3 tag follow?
 
         static const int samplerate_table[4][3] = {
             {11025, 12000, 8000},  // MPEG 2.5
@@ -2214,7 +2234,7 @@ int Audio::readID3Header(uint8_t* data, size_t len) {
             m_ID3Hdr.numID3Header++;
             return 0;
         } else {
-            // padding after ID3 body?
+            // Padding after the ID3 body?
             uint32_t padding_counter = 0;
             while (padding_counter < len && data[padding_counter] == 0) {
                 padding_counter++;
@@ -2723,13 +2743,11 @@ int Audio::readM4aHeader(uint8_t* data, size_t len) {
         }
 
         if (atom_name.equals("Opus")) {
-           
             stopSong();
             return 0;
         }
 
         if (atom_name.equals("mp3 ")) {
-           
             stopSong();
             return 0;
         }
@@ -3241,7 +3259,7 @@ size_t Audio::processM3u8ID3Header(uint8_t* packet) {
 }
 
 /**
- * @brief Stops playback and returns the stopping position in the file.
+ * @brief Stops playback, closes the source and returns the playback time in seconds.
  */
 uint32_t Audio::stopSong() {
     m_fLockInBuffer = true; // Wait for decoding to finish.
@@ -3261,11 +3279,17 @@ uint32_t Audio::stopSong() {
                 }
                 m_client->stop();
             }
-            if (m_audiofile) {
-                info(*this, evt_info, "Closing audio file \"{}\"", m_audioFilePath.c_get());
-                fclose(m_audiofile);
-                m_audiofile = nullptr;
-            }
+        }
+        // Close the file even when playback is paused. pauseResume() clears m_fRunning but keeps the file open, and
+        // the next connecttoFS() would otherwise overwrite the handle and leak it.
+        if (m_audiofile) {
+            info(*this, evt_info, "Closing audio file \"{}\"", m_audioFilePath.c_get());
+            // A running read-ahead completes first. The reader must never see a closed handle.
+            xSemaphoreTake(m_mutexFileIo, portMAX_DELAY);
+            m_fileReaderEnabled = false;
+            fclose(m_audiofile);
+            m_audiofile = nullptr;
+            xSemaphoreGive(m_mutexFileIo);
         }
         destroyDecoder();
         m_fLockInBuffer = false;
@@ -3330,7 +3354,7 @@ audiolib::BiquadCoeffs Audio::makeButterworthLPF_Q31(float fs) {
     a1 /= a0;
     a2 /= a0;
 
-    // convert to Q31
+    // Convert to Q31.
     constexpr float Q31 = 2147483648.0f; // 2^31
 
     audiolib::BiquadCoeffs c;
@@ -3640,10 +3664,33 @@ void Audio::loop() {
                    (int)m_dataMode, (int)m_fRunning, (int)m_fStream, (int)(m_decoder != nullptr), (int)m_fI2sInit,
                    (unsigned)m_inBuff.bufferFilled(), (unsigned)m_inBuff.writeSpace(), m_client ? m_client->available() : -1,
                    (int)m_validSamples, (unsigned)getSampleRate(), (int)m_fEof);
-            printf("[diag2] decOk=%u decFail=%u decMore=%u i2sKB=%u i2sTmo=%u\n",
+            printf("[diag2] decOk=%u decFail=%u decMore=%u i2sKB=%u i2sTmo=%u reader=%d readerStackFree=%u\n",
                    (unsigned)m_diagDecOk, (unsigned)m_diagDecFail, (unsigned)m_diagDecMore,
-                   (unsigned)(m_diagI2sBytes / 1024), (unsigned)m_diagI2sTimeout);
+                   (unsigned)(m_diagI2sBytes / 1024), (unsigned)m_diagI2sTimeout, (int)m_fileReaderEnabled.load(),
+                   m_fileReaderHandle ? (unsigned)uxTaskGetStackHighWaterMark(m_fileReaderHandle) : 0u);
             m_diagDecOk = 0; m_diagDecFail = 0; m_diagDecMore = 0; m_diagI2sBytes = 0; m_diagI2sTimeout = 0;
+            // Reader throughput per interval. readUs is wall time inside fread, including preemption.
+            printf("[diag4] reads=%u readKB=%u readUs=%u readMaxUs=%u chunk=%u\n",
+                   (unsigned)m_diagReaderReads.exchange(0), (unsigned)(m_diagReaderBytes.exchange(0) / 1024),
+                   (unsigned)m_diagReaderUs.exchange(0), (unsigned)m_diagReaderMaxUs.exchange(0), (unsigned)AUDIO_FILE_READER_CHUNK_SIZE);
+#if AUDIO_LITE_TIMING
+            // Output timing per interval. At 96 kHz, frames should reach 48000 and underruns should stay zero.
+            // Taking the maxima with exchange() may drop one concurrent sample, which is acceptable for diagnostics.
+            static TimingSnapshot s_last;
+            static uint32_t s_lastUnderruns = 0;
+            const TimingSnapshot t = getTimingSnapshot();
+            const uint32_t underruns = getI2sUnderruns();
+            printf("[diag3] frames=%u writes=%u tmo=%u zero=%u wrMaxUs=%u gapMaxUs=%u dec=%u decUs=%u decMaxUs=%u prep=%u prepUs=%u prepMaxUs=%u underruns=%u\n",
+                   (unsigned)(t.writeFrames - s_last.writeFrames), (unsigned)(t.writeCalls - s_last.writeCalls),
+                   (unsigned)(t.writeTimeouts - s_last.writeTimeouts), (unsigned)(t.writeZero - s_last.writeZero),
+                   (unsigned)m_timing.writeMaxUs.exchange(0), (unsigned)m_timing.writeGapMaxUs.exchange(0),
+                   (unsigned)(t.decodeCalls - s_last.decodeCalls), (unsigned)(t.decodeTotalUs - s_last.decodeTotalUs),
+                   (unsigned)m_timing.decodeMaxUs.exchange(0), (unsigned)(t.prepareCalls - s_last.prepareCalls),
+                   (unsigned)(t.prepareTotalUs - s_last.prepareTotalUs), (unsigned)m_timing.prepareMaxUs.exchange(0),
+                   (unsigned)(underruns - s_lastUnderruns));
+            s_last = t;
+            s_lastUnderruns = underruns;
+#endif
         }
     }
 #endif
@@ -4047,7 +4094,7 @@ uint16_t Audio::accomplishM3u8Url() {
                                                       //  chunklist:  http://station.com/aaa/bbb/ddd.aac
                                                       //  result:     http://station.com/aaa/bbb/ddd.aac
             tmp = m_m3u8Host;
-            if (m_linesWithURL[i][0] != '/') { //  playlist:   http://station.com/aaa/bbb/xxx.m3u8 
+            if (m_linesWithURL[i][0] != '/') { //  playlist:   http://station.com/aaa/bbb/xxx.m3u8
                                                //  chunklist:  ddd.aac                              // m_linesWithURL[i]
                                                //  result:     http://station.com/aaa/bbb/ddd.aac   // m_linesWithURL[i]
                 int idx = tmp.last_index_of('/');
@@ -4167,7 +4214,7 @@ ps_ptr<char> Audio::parsePlaylistM3U8() {
     for (int i = 0; i < m_linesWithURL.size(); i++) { /*AUDIO_LOG_INFO("{}", m_linesWithURL[i].get())*/
         ;
     }
-    for (int i = 0; i < m_linesWithEXTINF.size(); i++) { /*AUDIO_LOG_INFO("{}", m_linesWithEXTINF[i].get());*/
+    for (int i = 0; i < m_linesWithEXTINF.size(); i++) {
         showstreamtitle(m_linesWithEXTINF[i].get());
     }
 
@@ -4294,15 +4341,17 @@ ps_ptr<char> Audio::m3u8Redirection(uint8_t* codec) {
 
     return result; // Redirect to a new M3U8 playlist.
 }
-/* File layout: [audio header][audio payload][trailing data].
-m_audioFilePosition is the read/write position within the entire file.
-m_audioFileSize is the total file length.
-m_audioDataStart is the payload start and the audio header length.
-m_audioDataSize is the payload length.
-m_audioDataReadPtr is the read position within the audio payload. */
+
+// File layout: [audio header][audio payload][trailing data].
+// m_audioFilePosition is the source read position within the entire file.
+// m_audioFileSize is the total file length.
+// m_audioDataStart is the payload start and the audio header length.
+// m_audioDataSize is the payload length.
+// m_audioDataReadPtr is the decoder read position within the audio payload.
 
 /**
- * @brief Transfers local-file bytes into the input buffer.
+ * @brief Services a local file: header transfer, seeks and EOF.
+ * Once the header has been parsed, the reader task performs all further refills.
  */
 void Audio::processLocalFile() {
     if (!(m_audiofile && m_fRunning && m_dataMode == AUDIO_LOCALFILE))
@@ -4332,12 +4381,17 @@ void Audio::processLocalFile() {
         return;
     }
 
-    constexpr uint32_t MAX_NACHFUELLUNG = AUDIO_SD_READ_CHUNK_SIZE;
+    // Header parsing and builds without a reader task transfer here. Once the reader owns refills, this task only observes them.
+    if (!m_fileReaderEnabled) {
+        constexpr uint32_t MAX_REFILL = AUDIO_SD_READ_CHUNK_SIZE;
 
-    m_prlf.availableBytes = min(m_inBuff.writeSpace(), (size_t)(m_audioFileSize - m_audioFilePosition));
-    m_prlf.bytesAddedToBuffer = audioFileRead(m_inBuff.getWritePtr(), min(m_prlf.availableBytes, MAX_NACHFUELLUNG));
-    if (m_prlf.bytesAddedToBuffer > 0) {
-        m_inBuff.bytesWritten(m_prlf.bytesAddedToBuffer);
+        xSemaphoreTake(m_mutexFileIo, portMAX_DELAY);
+        m_prlf.availableBytes = min(m_inBuff.writeSpace(), (size_t)(m_audioFileSize - m_audioFilePosition));
+        m_prlf.bytesAddedToBuffer = audioFileRead(m_inBuff.getWritePtr(), min(m_prlf.availableBytes, MAX_REFILL));
+        if (m_prlf.bytesAddedToBuffer > 0) {
+            m_inBuff.bytesWritten(m_prlf.bytesAddedToBuffer);
+        }
+        xSemaphoreGive(m_mutexFileIo);
     }
     if (m_audioDataSize && m_audioFilePosition >= m_audioDataSize) {
         if (!m_fAllDataReceived)
@@ -4378,6 +4432,7 @@ void Audio::processLocalFile() {
             return;
         } else {
             m_fStream = true;
+            enableFileReader(); // Header parsing is complete, no further seeks outside the file mutex.
             info(*this, evt_info, "stream ready");
         }
     }
@@ -4851,7 +4906,7 @@ void Audio::processWebStreamHLS() {
         return;
 
     m_pwsHLS.availableBytes = m_client->available();
-    if (m_pwsHLS.availableBytes) { // an ID3 header could come here
+    if (m_pwsHLS.availableBytes) { // An ID3 header may arrive here.
         uint16_t readedBytes = 0;
 
         if (m_fChunked && !m_pwsHLS.chunkSize) {
@@ -5235,7 +5290,6 @@ bool Audio::parseHttpResponseHeader() {
                         if (!strncmp(c_host, m_currentHost.get(), pos_slash)) {
                             info(*this, evt_info, "redirect to new extension at existing host \"{}\"", c_host);
                             if (m_playlistFormat == FORMAT_M3U8) {
-                                //    m_lastHost.assign(c_host);
                                 m_fM3u8Data = true;
                             }
                             httpPrint(c_host);
@@ -6187,7 +6241,7 @@ int Audio::sendBytes(uint8_t* data, size_t len) {
         return decodeContinue(res, data, bytesDecoded, &m_sbyt.bytesLeft);
     } // The decoder needs more input.
 
-    if ((bytesDecoded == 0) && (m_codec != CODEC_VORBIS && m_codec != CODEC_FLAC)) { // unlikely framesize, exept VORBIS decodes lastSegmentTable
+    if ((bytesDecoded == 0) && (m_codec != CODEC_VORBIS && m_codec != CODEC_FLAC)) { // Implausible frame size, except while Vorbis decodes its last segment table.
 #if AUDIO_LITE_DIAG
         printf("[decZero] pos=%lu data: %02X %02X %02X %02X %02X %02X %02X %02X\n", (unsigned long)m_audioFilePosition,
                data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7]);
@@ -6436,7 +6490,7 @@ bool Audio::i2sConfig() {
     callbacks.on_send_q_ovf = i2sSendQueueOverflow;
     result = i2s_channel_register_event_callback(m_i2sTxHandle, &callbacks, &m_i2sUnderruns);
     if (result != ESP_OK) {
-        AUDIO_LOG_ERROR("I2S: TX-Queue-Zähler nicht registriert, Fehler {}", result);
+        AUDIO_LOG_ERROR("I2S: TX queue overflow counter not registered, error {}", result);
         i2s_del_channel(m_i2sTxHandle);
         m_i2sTxHandle = nullptr;
         return false;
@@ -6843,7 +6897,6 @@ int32_t Audio::audioFileRead(uint8_t* buff, size_t len) {
     uint32_t offset = 0;
     int res = -1;
 
-    
     if (m_dataMode == AUDIO_LOCALFILE) {
         readed_bytes = static_cast<int32_t>(fread(buff + offset, 1, len, m_audiofile));
         if (readed_bytes >= 0) {
@@ -6897,13 +6950,13 @@ int32_t Audio::audioFileSeek(uint32_t position, size_t len) {
     int32_t res = -1;
 
     if (m_dataMode == AUDIO_LOCALFILE) {
+        if (!m_audiofile)
+            return -1;
         uint32_t actualPos = static_cast<uint32_t>(ftell(m_audiofile));
         if (actualPos != m_audioFilePosition) {
             AUDIO_LOG_DEBUG("actualPos != m_audioFilePosition {} != {}", actualPos, m_audioFilePosition);
             m_audioFilePosition = actualPos;
         }
-        if (!m_audiofile)
-            return -1;
         if (position > m_audioFileSize) {
             AUDIO_LOG_WARN("position larger than size {} > {}", position, m_audioFileSize);
             position = m_audioFileSize;
@@ -6922,7 +6975,7 @@ int32_t Audio::audioFileSeek(uint32_t position, size_t len) {
             if (len == 0)
                 len = UINT32_MAX;
             r = httpRange(position, len);
-            if (res == false) {
+            if (r == false) {
                 AUDIO_LOG_ERROR("http range request was not successful");
                 return 0;
             }
@@ -7365,7 +7418,6 @@ void Audio::calculateVolumeLimits() {
         float t = volume / (float)steps; // 0.0f through 1.0f.
         t = fminf(fmaxf(t, 0.0f), 1.0f);
 
-        //    float dB = MIN_DB + t * (MAX_DB - MIN_DB);
         float dB = m_volumeCurve ? m_volumeCurve(t) : (-112.0f * t * t * t + 172.0f * t * t + MIN_DB);
         dB = fminf(fmaxf(dB, MIN_DB), MAX_DB);
 
@@ -8176,7 +8228,6 @@ bool Audio::readID3V1Tag() {
 
     const uint8_t* p = m_inBuff.getReadPtr();
 
-    
     auto readID3Field = [&](ps_ptr<char>& field, const uint8_t* src, size_t len, const char* label = nullptr) {
         field.alloc(len + 1, "field");
         memcpy(field.get(), src, len);
@@ -8258,17 +8309,19 @@ int32_t Audio::newInBuffStart(int32_t resumeFilePos) {
         return -1;
     }
 
-    // Enter the critical section.
+    // Enter the critical section, decoder mutex before file mutex.
     if (xSemaphoreTake(m_mutexAudioTaskIsDecoding, 1 * configTICK_RATE_HZ) != pdTRUE)
         return -1;
     m_fLockInBuffer = true;
+    xSemaphoreTake(m_mutexFileIo, portMAX_DELAY); // Waits for at most one running read-ahead block.
 
     auto fail = [&]() {
         AUDIO_LOG_ERROR("timeOffset not possible (3)");
         m_inBuff.bytesWasRead(0);
         m_fLockInBuffer = false;
+        xSemaphoreGive(m_mutexFileIo);
         xSemaphoreGive(m_mutexAudioTaskIsDecoding);
-        stopSong();
+        stopSong(); // Takes both mutexes again.
         return -1;
     };
 
@@ -8354,7 +8407,10 @@ int32_t Audio::newInBuffStart(int32_t resumeFilePos) {
     syncSampleCountToFilePos(newFilePos);
     m_haveNewFilePos = newFilePos;
     m_fLockInBuffer = false;
+    xSemaphoreGive(m_mutexFileIo);
     xSemaphoreGive(m_mutexAudioTaskIsDecoding);
+    if (m_fileReaderHandle)
+        xTaskNotifyGive(m_fileReaderHandle); // Refill the reserve from the new position without waiting for the next poll.
 
     return newFilePos;
 }
@@ -8486,7 +8542,6 @@ int32_t Audio::oggCorrectResumeFilePos() {
     if (m_inBuff.bufferFilled() < UINT16_MAX)
         return -1;
     vTaskDelay(1);
-    // // AUDIO_LOG_INFO("in_resumeFilePos {}", resumeFilePos);
 
     auto find_sync_word = [&](uint8_t* pos, uint32_t av) -> int {
         int steps = 0;
@@ -8796,7 +8851,6 @@ bool Audio::startsWith(const char* base, const char* str) {
  * @brief Finds a substring starting at startIndex.
  */
 int Audio::indexOf(const char* base, const char* str, int startIndex) {
-   
     const char* p = base;
     for (; startIndex > 0; startIndex--)
         if (*p++ == '\0')
@@ -9011,8 +9065,12 @@ ps_ptr<char> Audio::urlencode(const char* str, bool spacesOnly) {
     encoded.shrink_to_fit();
     return encoded;
 }
-// A dedicated audio task runs playAudioData() periodically and consumes the input buffer. This decouples I2S feeding from brief host-loop stalls, while transport still requires regular loop() calls.
 
+// ===================================================================
+// Audio task.
+// ===================================================================
+// A dedicated audio task runs playAudioData() periodically and consumes the input buffer. This decouples I2S feeding
+// from brief host-loop stalls. Web transport, header parsing, seeks and events still require regular loop() calls.
 
 /**
  * @brief Selects the audio-task core, preferably separate from the application task.
@@ -9028,7 +9086,7 @@ void Audio::setAudioTaskCore(uint8_t coreID) {
 }
 
 /**
- * @brief Starts the decoding and output task.
+ * @brief Starts the decoding and output task, followed by the local-file reader task.
  */
 void Audio::startAudioTask() {
 
@@ -9048,10 +9106,11 @@ void Audio::startAudioTask() {
                                                       &xAudioTaskBuffer,        // Task control-block storage.
                                                       m_audioTaskCoreId         // Core on which the task runs.
     );
+    startFileReader();
 }
 
 /**
- * @brief Stops the audio task.
+ * @brief Stops the audio task, followed by the local-file reader task.
  */
 void Audio::stopAudioTask() {
     if (!m_fAudioTaskIsRunning) {
@@ -9066,6 +9125,7 @@ void Audio::stopAudioTask() {
         m_audioTaskHandle = nullptr;
     }
     xSemaphoreGive(m_mutexAudioTask);
+    stopFileReader();
 }
 
 /**
@@ -9081,7 +9141,7 @@ void Audio::audioTaskWrapper(void* param) {
  */
 void Audio::audioTask() {
     while (m_fAudioTaskIsRunning) {
-        vTaskDelay(1 / portTICK_PERIOD_MS); // periodically every x ms
+        vTaskDelay(1 / portTICK_PERIOD_MS); // Yield between iterations, 1 ms at a 1 kHz tick.
         if (m_fI2sInit)
             performAudioTask();
     }
@@ -9099,7 +9159,7 @@ void Audio::performAudioTask() {
         playAudioData();
     } else {
         if (m_validSamples)
-            playChunk(); // empty I2S DMA
+            playChunk(); // Output samples still pending after the decoder is gone.
 #if AUDIO_FEATURE_VU || AUDIO_FEATURE_SPECTRUM
         int32_t c[2] = {0};
         calculateVUlevel(c);
@@ -9112,6 +9172,127 @@ void Audio::performAudioTask() {
     xSemaphoreGive(m_mutexAudioTask);
     if (!m_decoder && !m_outputMixer.active())
         vTaskDelay(20);
+}
+
+// ===================================================================
+// Local-file reader task.
+// ===================================================================
+// Ownership: until enableFileReader(), only the host task reads m_audiofile (header parsing). Afterwards the reader task
+// performs every refill. Host-task seeks, source switches and closing take m_mutexFileIo, which the reader holds for
+// exactly one bounded read. The input buffer decouples storage latency from the audio task, which never waits for a read.
+// Lock order: m_mutexAudioTaskIsDecoding before m_mutexFileIo. The reader task takes only the file mutex.
+
+/**
+ * @brief Creates the reader task on the audio-task core with the stack reserved statically before it starts.
+ */
+void Audio::startFileReader() {
+#if AUDIO_FILE_READER_TASK
+    if (m_fileReaderHandle)
+        return;
+    m_fileReaderHandle = xTaskCreateStaticPinnedToCore(&Audio::fileReaderTaskWrapper, // Task entry function.
+                                                       "AudioFileReader",             // Task name.
+                                                       AUDIO_FILE_READER_STACK_SIZE,  // Task stack size passed to FreeRTOS.
+                                                       this,                          // Task argument.
+                                                       FILE_READER_PRIORITY,          // Priority.
+                                                       xFileReaderStack,              // Task stack.
+                                                       &xFileReaderTaskBuffer,        // Task control-block storage.
+                                                       m_audioTaskCoreId              // Core on which the task runs.
+    );
+#endif
+}
+
+/**
+ * @brief Deletes the reader task outside any file or buffer operation and returns refills to loop().
+ */
+void Audio::stopFileReader() {
+#if AUDIO_FILE_READER_TASK
+    if (!m_fileReaderHandle)
+        return;
+    // The reader touches the file and the input buffer only while holding this mutex. Holding it here therefore
+    // guarantees that the task is deleted between two blocks, never inside fread() or a buffer update.
+    xSemaphoreTake(m_mutexFileIo, portMAX_DELAY);
+    m_fileReaderEnabled = false;
+    vTaskDelete(m_fileReaderHandle);
+    m_fileReaderHandle = nullptr;
+    xSemaphoreGive(m_mutexFileIo);
+#endif
+}
+
+/**
+ * @brief Hands refills of the parsed local file to the reader task, if it exists.
+ */
+void Audio::enableFileReader() {
+#if AUDIO_FILE_READER_TASK
+    if (!m_fileReaderHandle)
+        return; // No reader task: loop() keeps reading.
+    xSemaphoreTake(m_mutexFileIo, portMAX_DELAY);
+    m_fileReaderEnabled = (m_audiofile != nullptr && m_dataMode == AUDIO_LOCALFILE);
+    xSemaphoreGive(m_mutexFileIo);
+    xTaskNotifyGive(m_fileReaderHandle); // Start immediately, the reserve after header parsing may be short.
+#endif
+}
+
+/**
+ * @brief Static reader-task entry point.
+ */
+void Audio::fileReaderTaskWrapper(void* param) {
+    static_cast<Audio*>(param)->fileReaderTask();
+}
+
+/**
+ * @brief Reads ahead one block at a time and yields between blocks.
+ */
+void Audio::fileReaderTask() {
+#if AUDIO_FILE_READER_TASK
+    for (;;) {
+        xSemaphoreTake(m_mutexFileIo, portMAX_DELAY);
+        const int32_t result = readAheadLocalFile();
+        xSemaphoreGive(m_mutexFileIo);
+        if (result > 0)
+            vTaskDelay(1); // Leave every block boundary to equal and lower priorities on this core, including the idle task.
+        else
+            ulTaskNotifyTake(pdTRUE, result == 0 ? FILE_READER_POLL_TICKS : result == -1 ? FILE_READER_IDLE_TICKS : FILE_READER_RETRY_TICKS);
+    }
+#endif
+}
+
+/**
+ * @brief Reads at most one AUDIO_FILE_READER_CHUNK_SIZE block into the input buffer. The caller holds m_mutexFileIo.
+ * @return Bytes added, 0 if no block is due, -1 without an owned file, -2 after a failed read.
+ */
+int32_t Audio::readAheadLocalFile() {
+    if (!m_fileReaderEnabled || !m_audiofile || m_dataMode != AUDIO_LOCALFILE || !m_fStream)
+        return -1;
+    // Paused playback, a pending seek and the file end need no read. Seeks run in loop() under the same mutex.
+    if (!m_fRunning || m_resumeFilePos >= 0 || m_audioFilePosition >= m_audioFileSize)
+        return 0;
+    const size_t remaining = m_audioFileSize - m_audioFilePosition;
+    const size_t block = std::min<size_t>(AUDIO_FILE_READER_CHUNK_SIZE, remaining);
+    // Wait for room for a whole block. Many small reads near a full buffer would multiply per-call storage overhead.
+    const size_t filled = m_inBuff.bufferFilled();
+    const size_t capacity = m_inBuff.getBufsize();
+    if (filled >= capacity || capacity - filled < block)
+        return 0;
+    // writeSpace() may be shorter at the ring end. The remainder follows with the next block.
+    const size_t len = std::min(m_inBuff.writeSpace(), block);
+    if (len == 0)
+        return 0;
+#if AUDIO_LITE_DIAG
+    const int64_t readStartedUs = esp_timer_get_time();
+#endif
+    const int32_t added = audioFileRead(m_inBuff.getWritePtr(), len);
+#if AUDIO_LITE_DIAG
+    const uint32_t readUs = static_cast<uint32_t>(esp_timer_get_time() - readStartedUs);
+    m_diagReaderReads.fetch_add(1, std::memory_order_relaxed);
+    m_diagReaderBytes.fetch_add(added > 0 ? added : 0, std::memory_order_relaxed);
+    m_diagReaderUs.fetch_add(readUs, std::memory_order_relaxed);
+    if (readUs > m_diagReaderMaxUs.load(std::memory_order_relaxed))
+        m_diagReaderMaxUs.store(readUs, std::memory_order_relaxed);
+#endif
+    if (added <= 0)
+        return -2;
+    m_inBuff.bytesWritten(added);
+    return added;
 }
 
 /**

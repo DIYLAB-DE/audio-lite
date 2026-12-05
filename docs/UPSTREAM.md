@@ -33,10 +33,10 @@ These are concrete changes in the documented fork history, not a general claim t
 | M4A ESDS bounds checks | Check box sizes, descriptor lengths, available bytes and allocation results before parsing or copying decoder configuration. |
 | Output-block preparation | Avoid processing music twice when I2S accepts only part of a block or no frames. This covers the visualizer, early hook, resampler and AAC queue. |
 | Optional final mixer | Preserve source buffers and advance effects only by accepted I2S frames. Effects can also play without music. The work buffer is reserved at registration, before task startup. |
-| Resource teardown | Stop the audio task before destroying decoder, buffers and I2S resources. Preserve the AAC FFT cleanup added in the S3 source. |
+| Resource teardown | Stop the internal tasks before destroying decoder, buffers and I2S resources. Preserve the AAC FFT cleanup added in the S3 source. |
 | S3 AAC paths | Retain platform-specific working buffers, QMF processing, PCM conversion and IRAM/DRAM placement from the source projects, while preserving P4 paths. No new cross-platform performance benchmark is claimed. |
 | AAC PCM reserve and stream refill | Retain the S3 buffering and MP3/AAC rebuffering behavior used by the radio applications. Storage and networking can still stall. |
-| Local read size | Expose `AUDIO_SD_READ_CHUNK_SIZE`, default 8192 bytes. RetroRadio and Picardio use a 4096-byte configuration. |
+| Local read size | Expose `AUDIO_SD_READ_CHUNK_SIZE`, default 8192 bytes, for reads in `loop()`. RetroRadio and Picardio use a 4096-byte configuration. A reader task reads ahead in `AUDIO_FILE_READER_CHUNK_SIZE` blocks, default 32768 bytes, after header parsing. |
 | Native FLAC seek synchronization | The RetroRadio follow-up corrects absolute target mapping and commits position/sample counters after synchronization. It does not resolve every SD timing issue. |
 
 Source project commits and affected files are listed in [provenance](PROVENANCE.md). See [known limits](LIMITATIONS.md) before choosing a target or planning deployment.

@@ -26,6 +26,7 @@ These are project revisions identifying the origin of imported code, not release
 - Picardio's M4A bounds checks are in `src/Audio.cpp`. Its mixer contributes `src/AudioOutputMixer.h` and integration in `src/Audio.{h,cpp}`.
 - The weak default in `src/AudioOutputHook.cpp`, separate visualizer contract, effect registration and task/resource teardown are shared-library integration work in `src/Audio.{h,cpp}` and `src/AudioOutputMixer.h`.
 - The native FLAC seek follow-up derives from RetroRadio revision `3339f3cfa4f43732e6ca6bf6d0717087bfe8f354` and affects `src/Audio.{h,cpp}`.
+- The local-file reader task is original shared-library work in `src/Audio.{h,cpp}` and `src/AudioConfig.h`. It was not imported from an application revision.
 - The standalone examples are original audio-lite project code. No audio media are bundled.
 
 The P4 references did not replace the newer S3 decoder files. Component origins and terms, including the Helix import chain, are documented in [licenses](LICENSES.md).

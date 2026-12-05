@@ -52,8 +52,8 @@ class NetSocket;
 
 /**
  * @brief Plays HTTP streams and local files through I2S.
- * Owns an I2S channel, input buffer, source and decoder. Not copyable or movable. Use one active instance because the audio task uses shared static storage.
- * Serialize public control calls and loop() in one host task. Internal locks coordinate that task with the dedicated decode/output task, but do not make arbitrary concurrent API calls safe. Keep the instance in internal RAM for the I2S callback. Static storage is suitable.
+ * Owns an I2S channel, input buffer, source and decoder. Not copyable or movable. Use one active instance because the internal tasks use shared static storage.
+ * Serialize public control calls and loop() in one host task. Internal locks coordinate that task with the internal decode/output and file-reader tasks, but do not make arbitrary concurrent API calls safe. Keep the instance in internal RAM for the I2S callback. Static storage is suitable.
  * @note PCM hooks and effects run in the internal audio task. Read-only diagnostics explicitly documented as atomic may be queried elsewhere.
  */
 class Audio
@@ -202,6 +202,7 @@ public:
      * @param path Absolute mounted path, for example /sd/music/track.mp3.
      * @return true if opening a file with a recognized extension succeeds. Decoder/header validation happens later.
      * No Arduino fs::FS argument is accepted. The application mounts the filesystem and supplies its actual VFS prefix. Call from the host task.
+     * After header parsing, an internal reader task reads the file ahead unless AUDIO_FILE_READER_TASK is zero. The filesystem must therefore permit access from several tasks, as the ESP-IDF FATFS, SPIFFS and LittleFS drivers do. An application lock held around loop() no longer covers these reads. Unmount only after stopSong() has closed the file.
      */
     bool connecttoFS(const char *path);
 
@@ -211,14 +212,14 @@ public:
 
     /**
      * @brief Advances transport, parser state and queued event delivery.
-     * Call regularly from the host task, including while paused or idle. Decoding and I2S output run in a separate internal task, but prolonged gaps here can exhaust the input reserve. Avoid blocking work in the caller and its event callback.
+     * Call regularly from the host task, including while paused or idle. Decoding and I2S output run in a separate internal task. Local files are read ahead by an internal reader task once their header has been parsed. Header parsing, seeks, EOF handling, events and all web transport remain here, so prolonged gaps can still delay them or exhaust a stream's input reserve. Avoid blocking work in the caller and its event callback.
      */
     void loop();
 
     /**
-     * @brief Stops playback.
-     * @return File resume position when available, otherwise zero.
-     * Call from the host task. This stops the source, not the internal task or registered output effect.
+     * @brief Stops playback and closes the source.
+     * @return Decoder-based playback time in seconds at the moment of the call, zero when unknown.
+     * Call from the host task. This stops the source, not the internal tasks or registered output effect. A local file is closed even while paused, after a running read has completed.
      */
     uint32_t stopSong();
 
@@ -353,6 +354,9 @@ public:
      */
     uint32_t getI2sUnderruns() const { return m_i2sUnderruns.load(std::memory_order_relaxed); }
 
+    /**
+     * @brief Timing counters returned by getTimingSnapshot().
+     */
     struct TimingSnapshot {
         uint32_t writeCalls = 0;
         uint32_t writeFrames = 0;       ///< Stereo frames actually accepted by the I2S driver.
@@ -430,7 +434,7 @@ public:
     bool fsRange(uint32_t range);
     void latinToUTF8(ps_ptr<char>& buff, bool UTF8check = true);
     void htmlToUTF8(char* str);
-    void setDefaults(); // Release buffers and restore initial state.
+    void setDefaults(); // Stop playback and restore initial state.
     int32_t audioFileRead();
     int32_t audioFileRead(uint16_t timeout_ms);
     int32_t audioFileRead(uint8_t* buff, size_t len);
@@ -507,11 +511,19 @@ public:
     uint32_t getHighWatermark();
 
   private:
-    void startAudioTask(); // Start the decoding/output task.
-    void stopAudioTask();  // Stop the audio task.
+    void startAudioTask(); // Also starts the local-file reader task.
+    void stopAudioTask();  // Also stops the local-file reader task.
     static void audioTaskWrapper(void* param);
     void audioTask();
     void performAudioTask();
+
+    // Local-file reader task: read-ahead after header parsing.
+    void startFileReader();
+    void stopFileReader();
+    void enableFileReader();
+    static void fileReaderTaskWrapper(void* param);
+    void fileReaderTask();
+    int32_t readAheadLocalFile();
 
     // Utility functions.
     bool readMetadata(uint32_t b, uint16_t* readedBytes, bool first = false);
@@ -667,18 +679,21 @@ public:
     } pid_array;
 
   private:
-    FILE* m_audiofile = nullptr;      ///< Open local file.
-    ps_ptr<char> m_audioFilePath;     ///< Open file path, not retained by FILE*.
-    TcpSocket m_tcpSocket;            ///< Unencrypted connection.
-    TlsSocket m_tlsSocket;            ///< Encrypted connection.
-    NetSocket* m_client = nullptr;    ///< Active connection.
-    AudioBuffer m_inBuff;               ///< Ring buffer between source and decoder.
-    std::mutex m_mutexInfo;            ///< Protects event delivery.
+    FILE* m_audiofile = nullptr;   ///< Open local file.
+    ps_ptr<char> m_audioFilePath;  ///< Open file path, not retained by FILE*.
+    TcpSocket m_tcpSocket;         ///< Unencrypted connection.
+    TlsSocket m_tlsSocket;         ///< Encrypted connection.
+    NetSocket* m_client = nullptr; ///< Active connection.
+    AudioBuffer m_inBuff;          ///< Ring buffer between source and decoder.
+    std::mutex m_mutexInfo;        ///< Protects event delivery.
 
     SemaphoreHandle_t m_mutexPlayAudioData;
     SemaphoreHandle_t m_mutexAudioTask;
     SemaphoreHandle_t m_mutexAudioTaskIsDecoding;
+    SemaphoreHandle_t m_mutexFileIo; ///< Serializes read-ahead with seeks, source switches and closing of m_audiofile.
     TaskHandle_t m_audioTaskHandle = nullptr;
+    TaskHandle_t m_fileReaderHandle = nullptr;    ///< Local-file reader task, created with the audio task.
+    std::atomic<bool> m_fileReaderEnabled{false}; ///< The reader task owns local-file refills. Changed only under m_mutexFileIo.
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
@@ -700,16 +715,16 @@ public:
     static const uint8_t TS_HEADER_SIZE = 4;   ///< TS packet-header size in bytes.
 
     std::unique_ptr<Decoder> m_decoder = {};
-    ps_ptr<int32_t> m_outBuff;       ///< Interleaved left/right output buffer.
-    ps_ptr<int32_t> m_effectBuffer;  ///< Mixer buffer after resampling and AAC queue, allocated only on registration.
+    ps_ptr<int32_t> m_outBuff;      ///< Interleaved left/right output buffer.
+    ps_ptr<int32_t> m_effectBuffer; ///< Mixer buffer after resampling and AAC queue, allocated only on registration.
     AudioOutputMixer m_outputMixer;
-    bool m_outputAttempted = false; ///< Prevents inserting silence while music output is pending.
+    bool m_outputAttempted = false;  ///< Prevents inserting silence while music output is pending.
     ps_ptr<int32_t> m_resamplesBuff; ///< Interleaved left/right resampler buffer.
-    size_t m_aacPcmTarget = 0; ///< AAC radio target reserve in source-rate PCM frames.
-    size_t m_aacPcmRead = 0;   ///< Read position in the resampler buffer used as a PCM ring.
-    size_t m_aacPcmFrames = 0; ///< Prepared stereo frames in the ring.
-    size_t m_aacWarmupFrames = 0; ///< Frames left before switching to the smaller steady-state reserve.
-    bool m_aacPcmReady = false; ///< Startup reserve reached.
+    size_t m_aacPcmTarget = 0;       ///< AAC radio target reserve in source-rate PCM frames.
+    size_t m_aacPcmRead = 0;         ///< Read position in the resampler buffer used as a PCM ring.
+    size_t m_aacPcmFrames = 0;       ///< Prepared stereo frames in the ring.
+    size_t m_aacWarmupFrames = 0;    ///< Frames left before switching to the smaller steady-state reserve.
+    bool m_aacPcmReady = false;      ///< Startup reserve reached.
     ps_ptr<char> m_metadataBuff;     ///< ICY metadata, at most 16 * 256 + 1 bytes.
     ps_ptr<char> m_httpRespHdrBuff;  ///< HTTP response header.
     ps_ptr<char> m_ibuff;            ///< Event-formatting text buffer.
@@ -722,85 +737,85 @@ public:
     ps_ptr<char> m_playlistBuff;
     VolumeCurveFn m_volumeCurve = nullptr;
 
-    const uint16_t m_plsBuffEntryLen = 256; ///< Length of an entry in m_playlistBuff.
-    int m_LFcount = 0;                      ///< Line-break counter detecting the header end.
-    uint32_t m_avrBitrate = 0;             ///< Average bitrate, continuously updated for VBR.
-    uint32_t m_nominalBitrate = 0;         ///< Bitrate from the header.
-    uint32_t m_audioFilePosition = 0;       ///< Current position counting every byte read.
-    uint32_t m_audioDataReadPtr = 0;        ///< Read position used by playAudioData().
-    uint32_t m_audioFileSize = 0;           ///< Local or web file size.
-    int m_readbytes = 0;                    ///< Bytes read.
-    uint32_t m_metacount = 0;               ///< Bytes until the next metadata block.
-    int m_controlCounter = 0;               ///< Header-parser state counter.
-    uint8_t m_timeoutCounter = 0;           ///< Timeout counter.
-    uint8_t m_bitsPerSample = 16;           ///< Bits per sample.
-    uint8_t m_channels = 2;                 ///< Channel count.
-    uint8_t m_playlistFormat = 0;           ///< M3U, PLS, ASX
-    uint8_t m_codec = CODEC_NONE;           ///< Active codec.
-    uint8_t m_m3u8Codec = CODEC_AAC;        ///< M3U8 stream codec.
-    uint8_t m_expectedCodec = CODEC_NONE;   ///< Codec expected from the URL extension in connecttohost().
-    uint8_t m_expectedPlsFmt = FORMAT_NONE; ///< Playlist format expected from the URL extension in connecttohost().
-    uint8_t m_streamType = ST_NONE;         ///< Web file or web stream.
-    uint8_t m_ID3Size = 0;                  ///< ID3 frame length excluding its header.
-    uint8_t m_audioTaskCoreId = 0;          ///< Core running the audio task.
-    uint8_t m_m4aObjectType = 0;           ///< Set in readM4aHeader().
-    uint8_t m_m4aChConfig = 0;             ///< Set in readM4aHeader().
-    uint16_t m_m4aSampleRate = 0;          ///< Set in readM4aHeader().
-    int16_t m_validSamples = 0;             ///< Stereo frames still pending output.
-    bool m_blockPrepared = false;           ///< Output block has been processed, even if I2S has accepted no frame yet.
-    int16_t m_curSample = 0;                ///< Current sample position in the output buffer.
-    uint16_t m_dataMode = 0;                ///< Processing state machine state.
-    uint16_t m_streamTitleHash = 0;         ///< Last-title hash suppressing duplicates.
-    uint16_t m_timeoutMs = 250;            ///< Unencrypted connection timeout.
-    uint16_t m_timeoutMsSsl = 2700;       ///< Encrypted connection timeout.
-    uint32_t m_metaint = 0;                 ///< Payload bytes between metadata blocks.
-    uint32_t m_chunkcount = 0;              ///< Chunked-transfer counter.
-    uint32_t m_t0 = 0;                      ///< Timestamp for short waits.
-    uint32_t m_bytesNotConsumed = 0;        ///< Images or other attachments in the stream.
-    uint64_t m_lastGranulePosition = 0;     ///< Used for Opus/Vorbis duration calculation.
-    int32_t m_resumeFilePos = -1;           ///< stopSong() return value, -1 means idle.
-    int32_t m_fileStartTime = -1;           ///< Start time, set in connecttoFS().
-    uint16_t m_m3u8TargetDuration = 10;    ///< M3U8 target segment duration in seconds.
-    uint32_t m_stszNumEntries = 0;         ///< Number of stsz atom entries.
-    uint32_t m_stszPosition = 0;           ///< File position of the stsz atom.
-    uint32_t m_haveNewFilePos = 0;          ///< New file position requested by the host.
-    bool m_fAltUserAgent = false;        ///< Send an alternate User-Agent.
-    bool m_fI2sInit = false;              ///< I2S channel configured.
-    bool m_fUnsync = false;                ///< ID3 unsynchronization flag, not used.
-    bool m_fExthdr = false;                ///< ID3 tag has an extended header.
-    bool m_fSsl = false;                   ///< Encrypted connection active.
-    bool m_fRunning = false;               ///< Playback enabled, cleared on pause or stop.
-    bool m_fFirstCall = false;             ///< Initial state for processWebStream() and processLocalFile().
-    bool m_fFirstLoop = false;             ///< Initial state for loop().
-    bool m_fFirstPlayCall = false;         ///< Initial state for playAudioData().
-    bool m_fID3v1TagFound = false;         ///< ID3v1 tag found.
-    bool m_fChunked = false;               ///< Station uses chunked transfer.
-    bool m_fFirstMetaByte = false;         ///< First byte of a metadata block.
-    bool m_fPlaying = false;               ///< Valid stream detected, frames are being decoded.
-    bool m_fTts = false;                   ///< Speech playback active.
-    bool m_fOgg = false;                   ///< OGG stream.
-    bool m_fForceMono = false;             ///< Mix both channels.
-    bool m_fSwapChannels = false;          ///< Swap left/right before output.
-    uint8_t m_stereoWidthPct = 100;         ///< Stereo width percentage, 100 leaves the signal unchanged.
-    bool m_fRtsp = false;                  ///< Transport-stream path selected for an M3U8 stream.
-    bool m_fM3u8Data = false;              ///< M3U8 data is being processed.
-    bool m_fContinue = false;              ///< Next M3U8 segment is available.
-    bool m_fTs = true;                     ///< Transport stream.
-    bool m_fM4aID3DataAreRead = false;     ///< M4A metadata already read.
-    bool m_fPsramFound = false;            ///< PSRAM availability detected during output initialization.
-    bool m_fTimeout = false;               ///< Timeout elapsed.
-    bool m_fAudioTaskIsRunning = false;    ///< Audio task running.
-    bool m_fAllDataReceived = false;       ///< Source completely read.
-    bool m_fStream = false;                ///< Stream ready for output.
-    bool m_fRebuffering = false;           ///< Web-stream reserve exhausted, wait for the initial refill threshold.
-    bool m_fDecodeReady = false;          ///< Decoder input available.
-    bool m_fEof = false;                   ///< End of file or stream.
-    bool m_fLockInBuffer = false;          ///< Locks the input buffer during reconfiguration.
-    bool m_fAudioTaskIsDecoding = false;   ///< Audio task currently decoding.
-    bool m_fAcceptRanges = false;          ///< Server supports range requests.
-    bool m_fResetM3u8Codec = true;        ///< Redetect the M3U8 stream codec.
-    bool m_fConnectionClose = false;       ///< Server closes the connection, set in parseHttpResponseHeader().
-    bool m_fI2sChannelEnabled = false;   ///< I2S channel enabled.
+    const uint16_t m_plsBuffEntryLen = 256;  ///< Length of an entry in m_playlistBuff.
+    int m_LFcount = 0;                       ///< Line-break counter detecting the header end.
+    uint32_t m_avrBitrate = 0;               ///< Average bitrate, continuously updated for VBR.
+    uint32_t m_nominalBitrate = 0;           ///< Bitrate from the header.
+    uint32_t m_audioFilePosition = 0;        ///< Current position counting every byte read.
+    uint32_t m_audioDataReadPtr = 0;         ///< Read position used by playAudioData().
+    uint32_t m_audioFileSize = 0;            ///< Local or web file size.
+    int m_readbytes = 0;                     ///< Bytes read.
+    uint32_t m_metacount = 0;                ///< Bytes until the next metadata block.
+    int m_controlCounter = 0;                ///< Header-parser state counter.
+    uint8_t m_timeoutCounter = 0;            ///< Timeout counter.
+    uint8_t m_bitsPerSample = 16;            ///< Bits per sample.
+    uint8_t m_channels = 2;                  ///< Channel count.
+    uint8_t m_playlistFormat = 0;            ///< Playlist format: M3U, PLS, ASX or M3U8.
+    uint8_t m_codec = CODEC_NONE;            ///< Active codec.
+    uint8_t m_m3u8Codec = CODEC_AAC;         ///< M3U8 stream codec.
+    uint8_t m_expectedCodec = CODEC_NONE;    ///< Codec expected from the URL extension in connecttohost().
+    uint8_t m_expectedPlsFmt = FORMAT_NONE;  ///< Playlist format expected from the URL extension in connecttohost().
+    uint8_t m_streamType = ST_NONE;          ///< Web file or web stream.
+    uint8_t m_ID3Size = 0;                   ///< ID3 frame length excluding its header.
+    uint8_t m_audioTaskCoreId = 0;           ///< Core running the audio task.
+    uint8_t m_m4aObjectType = 0;             ///< Set in readM4aHeader().
+    uint8_t m_m4aChConfig = 0;               ///< Set in readM4aHeader().
+    uint16_t m_m4aSampleRate = 0;            ///< Set in readM4aHeader().
+    int16_t m_validSamples = 0;              ///< Stereo frames still pending output.
+    bool m_blockPrepared = false;            ///< Output block has been processed, even if I2S has accepted no frame yet.
+    int16_t m_curSample = 0;                 ///< Current sample position in the output buffer.
+    uint16_t m_dataMode = 0;                 ///< Processing state machine state.
+    uint16_t m_streamTitleHash = 0;          ///< Last-title hash suppressing duplicates.
+    uint16_t m_timeoutMs = 250;              ///< Unencrypted connection timeout.
+    uint16_t m_timeoutMsSsl = 2700;          ///< Encrypted connection timeout.
+    uint32_t m_metaint = 0;                  ///< Payload bytes between metadata blocks.
+    uint32_t m_chunkcount = 0;               ///< Chunked-transfer counter.
+    uint32_t m_t0 = 0;                       ///< Timestamp for short waits.
+    uint32_t m_bytesNotConsumed = 0;         ///< Images or other attachments in the stream.
+    uint64_t m_lastGranulePosition = 0;      ///< Used for Opus/Vorbis duration calculation.
+    int32_t m_resumeFilePos = -1;            ///< Pending seek target in bytes, -1 when none.
+    int32_t m_fileStartTime = -1;            ///< Start time, set in connecttoFS().
+    uint16_t m_m3u8TargetDuration = 10;      ///< M3U8 target segment duration in seconds.
+    uint32_t m_stszNumEntries = 0;           ///< Number of stsz atom entries.
+    uint32_t m_stszPosition = 0;             ///< File position of the stsz atom.
+    uint32_t m_haveNewFilePos = 0;           ///< File position reached by the last seek, consumed by calculateAudioTime().
+    bool m_fAltUserAgent = false;            ///< Send an alternate User-Agent.
+    bool m_fI2sInit = false;                 ///< I2S channel configured.
+    bool m_fUnsync = false;                  ///< ID3 unsynchronization flag, not used.
+    bool m_fExthdr = false;                  ///< ID3 tag has an extended header.
+    bool m_fSsl = false;                     ///< Encrypted connection active.
+    bool m_fRunning = false;                 ///< Playback enabled, cleared on pause or stop.
+    bool m_fFirstCall = false;               ///< Initial state for processWebStream() and processLocalFile().
+    bool m_fFirstLoop = false;               ///< Initial state for loop().
+    bool m_fFirstPlayCall = false;           ///< Initial state for playAudioData().
+    bool m_fID3v1TagFound = false;           ///< ID3v1 tag found.
+    bool m_fChunked = false;                 ///< Station uses chunked transfer.
+    bool m_fFirstMetaByte = false;           ///< First byte of a metadata block.
+    bool m_fPlaying = false;                 ///< Valid stream detected, frames are being decoded.
+    bool m_fTts = false;                     ///< Speech playback active.
+    bool m_fOgg = false;                     ///< OGG stream.
+    bool m_fForceMono = false;               ///< Mix both channels.
+    bool m_fSwapChannels = false;            ///< Swap left/right before output.
+    uint8_t m_stereoWidthPct = 100;          ///< Stereo width percentage, 100 leaves the signal unchanged.
+    bool m_fRtsp = false;                    ///< Transport-stream path selected for an M3U8 stream.
+    bool m_fM3u8Data = false;                ///< M3U8 data is being processed.
+    bool m_fContinue = false;                ///< Next M3U8 segment is available.
+    bool m_fTs = true;                       ///< Transport stream.
+    bool m_fM4aID3DataAreRead = false;       ///< M4A metadata already read.
+    bool m_fPsramFound = false;              ///< PSRAM availability detected during output initialization.
+    bool m_fTimeout = false;                 ///< Timeout elapsed.
+    bool m_fAudioTaskIsRunning = false;      ///< Audio task running.
+    bool m_fAllDataReceived = false;         ///< Source completely read.
+    bool m_fStream = false;                  ///< Stream ready for output.
+    bool m_fRebuffering = false;             ///< Web-stream reserve exhausted, wait for the initial refill threshold.
+    bool m_fDecodeReady = false;             ///< Decoder input available.
+    bool m_fEof = false;                     ///< End of file or stream.
+    bool m_fLockInBuffer = false;            ///< Locks the input buffer during reconfiguration.
+    bool m_fAudioTaskIsDecoding = false;     ///< Audio task currently decoding.
+    bool m_fAcceptRanges = false;            ///< Server supports range requests.
+    bool m_fResetM3u8Codec = true;           ///< Redetect the M3U8 stream codec.
+    bool m_fConnectionClose = false;         ///< Server closes the connection, set in parseHttpResponseHeader().
+    bool m_fI2sChannelEnabled = false;       ///< I2S channel enabled.
     std::atomic<uint32_t> m_i2sUnderruns{0}; ///< I2S TX notification-queue overflows, see getI2sUnderruns().
 #if AUDIO_LITE_TIMING
     struct TimingCounters {
@@ -820,19 +835,23 @@ public:
     int64_t m_timingLastWriteEndUs = 0; ///< Used exclusively by the audio task.
 #endif
 #if AUDIO_LITE_DIAG
-    uint32_t m_diagDecOk = 0;               ///< Successful decode() calls since the last diagnostic line.
-    uint32_t m_diagDecFail = 0;             ///< decode() errors since the last diagnostic line.
-    uint32_t m_diagDecMore = 0;             ///< decode() requested more input.
-    uint32_t m_diagI2sBytes = 0;            ///< Bytes submitted to I2S.
-    uint32_t m_diagI2sTimeout = 0;          ///< i2s_channel_write timeouts.
+    uint32_t m_diagDecOk = 0;                   ///< Successful decode() calls since the last diagnostic line.
+    uint32_t m_diagDecFail = 0;                 ///< decode() errors since the last diagnostic line.
+    uint32_t m_diagDecMore = 0;                 ///< decode() requested more input.
+    uint32_t m_diagI2sBytes = 0;                ///< Bytes submitted to I2S.
+    uint32_t m_diagI2sTimeout = 0;              ///< i2s_channel_write timeouts.
+    std::atomic<uint32_t> m_diagReaderReads{0}; ///< Reader-task reads since the last diagnostic line.
+    std::atomic<uint32_t> m_diagReaderBytes{0}; ///< Bytes read by the reader task.
+    std::atomic<uint32_t> m_diagReaderUs{0};    ///< Wall time spent in reader-task reads.
+    std::atomic<uint32_t> m_diagReaderMaxUs{0}; ///< Longest reader-task read.
 #endif
-    uint32_t m_audioFileDuration = 0;       ///< Total duration in seconds.
-    uint32_t m_audioCurrentTime = 0;        ///< Playback time in seconds.
-    uint32_t m_audioDataStart = 0;          ///< Audio payload offset in bytes.
-    OutputSR_t m_outputSr = SR_ORIGIN;     ///< Output sample rate.
-    size_t m_audioDataSize = 0;             ///< Audio payload size.
-    size_t m_ibuffSize = 0;                 ///< Event-formatting buffer size.
-    size_t m_i2sBytesWritten = 0;          ///< Bytes reported by i2s_channel_write, not used here.
+    uint32_t m_audioFileDuration = 0;  ///< Total duration in seconds.
+    uint32_t m_audioCurrentTime = 0;   ///< Playback time in seconds.
+    uint32_t m_audioDataStart = 0;     ///< Audio payload offset in bytes.
+    OutputSR_t m_outputSr = SR_ORIGIN; ///< Output sample rate.
+    size_t m_audioDataSize = 0;        ///< Audio payload size.
+    size_t m_ibuffSize = 0;            ///< Event-formatting buffer size.
+    size_t m_i2sBytesWritten = 0;      ///< Bytes reported by i2s_channel_write, not used here.
 
     pid_array m_pidsOfPMT;
     int16_t m_pidOfAAC;
@@ -872,6 +891,8 @@ public:
     audiolib::info_queue_t m_infoQueue;
     audiolib::icy_items_t m_icyItems;
 
+    // ===================================================================
+    // Event queue and logging.
     // ===================================================================
   public:
     template <typename... Args> static bool info(Audio& instance, event_t e, const char* fmt, Args&&... args) {
@@ -955,7 +976,6 @@ public:
         instance.m_infoQueue.e.emplace_front((uint8_t)e);
         return true;
     }
-    // ===================================================================
 
     template <typename... Args> static void AUDIO_LOG_IMPL(uint8_t level, const char* path, int line, const char* func, const char* fmt, Args&&... args) {
 
@@ -1042,11 +1062,9 @@ public:
  * @param validSamples Number of valid stereo frames, not scalar samples.
  * @param continueI2S Set false to discard this music block.
  * Every application must define this function, even as a no-op. No weak default is supplied, so the linker requires an application definition independently of archive order and LTO. It runs once when preparing each new music block, not on every partial-write retry.
+ * Samples represent program level. To obtain speaker level, multiply by the application's volume setting.
  * @warning Audio-task context. Do not block, log, allocate or call playback controls. Copy only bounded data into preallocated application storage.
  */
-// Called once per new block, before volume, EQ and resampling.
-// Samples therefore represent program level. To obtain speaker level, an application must
-// multiply by the application's volume setting.
 void audio_visualizer_process_i2s(int32_t *outBuff, int16_t validSamples, bool *continueI2S);
 
 /**

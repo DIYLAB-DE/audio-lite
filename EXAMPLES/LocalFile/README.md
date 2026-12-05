@@ -34,4 +34,4 @@ The example mounts an existing card with formatting disabled, configures I2S, se
 
 The Arduino `SD` object is used only by the application to mount the card. The audio call is `connecttoFS(FILE_PATH)`, with no `SD` parameter. Keep the filesystem mounted while audio-lite uses the file.
 
-The default local read size is 8192 bytes. An application can choose another `AUDIO_SD_READ_CHUNK_SIZE` through build flags, as described in [Getting started](../../docs/GETTING_STARTED.md#local-files-and-read-sizes). Actual SD latency and audio continuity require a device test.
+Once the file header has been parsed, the library's reader task reads the file ahead in blocks of `AUDIO_FILE_READER_CHUNK_SIZE`, 32768 bytes by default. `AUDIO_SD_READ_CHUNK_SIZE`, 8192 bytes by default, limits only the reads in `loop()` during header parsing. An application can choose other values through build flags, as described in [Getting started](../../docs/GETTING_STARTED.md#local-files-and-read-sizes). Actual SD latency and audio continuity require a device test.

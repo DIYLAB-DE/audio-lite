@@ -47,7 +47,7 @@ bool TlsSocket::connect(const char *host, uint16_t port, uint32_t timeoutMs)
 {
     if (!host || host[0] == '\0')
     {
-        ESP_LOGE(TAG, "connect ohne Hostnamen");
+        ESP_LOGE(TAG, "connect without a host name");
         return false;
     }
 
@@ -61,7 +61,7 @@ bool TlsSocket::connect(const char *host, uint16_t port, uint32_t timeoutMs)
     m_tls = esp_tls_init();
     if (!m_tls)
     {
-        ESP_LOGE(TAG, "esp_tls_init fehlgeschlagen, kein Speicher");
+        ESP_LOGE(TAG, "esp_tls_init failed, out of memory");
         return false;
     }
 
@@ -77,7 +77,7 @@ bool TlsSocket::connect(const char *host, uint16_t port, uint32_t timeoutMs)
         esp_tls_error_handle_t errHandle = nullptr;
         if (esp_tls_get_error_handle(m_tls, &errHandle) == ESP_OK && errHandle)
             esp_tls_get_and_clear_last_error(errHandle, &tlsCode, &certFlags);
-        ESP_LOGE(TAG, "TLS-Aufbau zu %s:%u fehlgeschlagen, mbedtls -0x%04x, Zertifikatsflags 0x%x", host, static_cast<unsigned>(port), static_cast<unsigned>(-tlsCode), static_cast<unsigned>(certFlags));
+        ESP_LOGE(TAG, "TLS handshake with %s:%u failed, mbedtls -0x%04x, certificate flags 0x%x", host, static_cast<unsigned>(port), static_cast<unsigned>(-tlsCode), static_cast<unsigned>(certFlags));
         stop();
         return false;
     }
@@ -90,7 +90,7 @@ bool TlsSocket::connect(const char *host, uint16_t port, uint32_t timeoutMs)
     {
         const auto memoryClass = [](const void *buffer)
         {
-            return !buffer ? "NULL" : esp_ptr_internal(buffer) ? "intern" : esp_ptr_external_ram(buffer) ? "PSRAM" : "unbekannt";
+            return !buffer ? "NULL" : esp_ptr_internal(buffer) ? "internal" : esp_ptr_external_ram(buffer) ? "PSRAM" : "unknown";
         };
         auto *in = ssl->MBEDTLS_PRIVATE(in_buf);
         auto *out = ssl->MBEDTLS_PRIVATE(out_buf);
@@ -99,10 +99,10 @@ bool TlsSocket::connect(const char *host, uint16_t port, uint32_t timeoutMs)
         constexpr uint32_t InternalCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
         const size_t internalFree = heap_caps_get_free_size(InternalCaps);
         const size_t internalLargest = heap_caps_get_largest_free_block(InternalCaps);
-        std::printf("TLS-Puffer IN=%s/%u OUT=%s/%u Version=%s Cipher=%s InternFrei=%u InternBlock=%u\n",
+        std::printf("TLS buffers IN=%s/%u OUT=%s/%u version=%s cipher=%s internalFree=%u internalLargestBlock=%u\n",
                     memoryClass(in), static_cast<unsigned>(in ? heap_caps_get_allocated_size(in) : 0),
                     memoryClass(out), static_cast<unsigned>(out ? heap_caps_get_allocated_size(out) : 0),
-                    version ? version : "unbekannt", cipher ? cipher : "unbekannt",
+                    version ? version : "unknown", cipher ? cipher : "unknown",
                     static_cast<unsigned>(internalFree), static_cast<unsigned>(internalLargest));
     }
 #endif
@@ -113,14 +113,14 @@ bool TlsSocket::connect(const char *host, uint16_t port, uint32_t timeoutMs)
     int fd = -1;
     if (esp_tls_get_conn_sockfd(m_tls, &fd) != ESP_OK || fd < 0)
     {
-        ESP_LOGE(TAG, "TLS-Socket-Deskriptor nicht abfragbar");
+        ESP_LOGE(TAG, "TLS socket descriptor unavailable");
         stop();
         return false;
     }
     const int flags = lwip_fcntl(fd, F_GETFL, 0);
     lwip_fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 
-    ESP_LOGI(TAG, "TLS-Verbindung mit %s:%u steht", host, static_cast<unsigned>(port));
+    ESP_LOGI(TAG, "TLS connection to %s:%u established", host, static_cast<unsigned>(port));
     return true;
 }
 
@@ -173,7 +173,7 @@ int TlsSocket::available()
     if (rc < 0 && rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE && rc != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
     {
         if (!m_fatalError)
-            ESP_LOGE(TAG, "TLS-Lesefehler, mbedtls -0x%04x", static_cast<unsigned>(-rc));
+            ESP_LOGE(TAG, "TLS read error, mbedtls -0x%04x", static_cast<unsigned>(-rc));
         m_fatalError = true;
         return 0;
     }
@@ -218,7 +218,7 @@ int TlsSocket::read(uint8_t *buf, size_t len)
         return 0;
 
     if (!m_fatalError)
-        ESP_LOGE(TAG, "TLS-Lesefehler, mbedtls -0x%04x", static_cast<unsigned>(-rc));
+        ESP_LOGE(TAG, "TLS read error, mbedtls -0x%04x", static_cast<unsigned>(-rc));
     m_fatalError = true;
     return -1;
 }
@@ -250,7 +250,7 @@ int TlsSocket::print(const char *str)
         {
             if (esp_timer_get_time() >= deadline)
             {
-                ESP_LOGE(TAG, "Zeitgrenze beim Senden nach %u von %u Bytes", static_cast<unsigned>(sent), static_cast<unsigned>(total));
+                ESP_LOGE(TAG, "Send timed out after %u of %u bytes", static_cast<unsigned>(sent), static_cast<unsigned>(total));
                 return -1;
             }
             vTaskDelay(SEND_RETRY_DELAY);
@@ -258,7 +258,7 @@ int TlsSocket::print(const char *str)
         }
 
         if (!m_fatalError)
-            ESP_LOGE(TAG, "TLS-Sendefehler, mbedtls -0x%04x", static_cast<unsigned>(-rc));
+            ESP_LOGE(TAG, "TLS send error, mbedtls -0x%04x", static_cast<unsigned>(-rc));
         m_fatalError = true;
         return -1;
     }

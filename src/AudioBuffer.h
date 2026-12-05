@@ -32,7 +32,7 @@ public:
     AudioBuffer();
 
     /**
-     * @brief Releases buffer storage and the semaphore.
+     * @brief Releases the semaphore. The owned PSRAM storage is released with its member.
      */
     ~AudioBuffer();
 
@@ -61,7 +61,7 @@ public:
     size_t getBufsize();
 
     /**
-     * @brief Returns the largest contiguous decoder input block.
+     * @brief Returns the decoder's largest contiguous input request.
      * @return Block size in bytes.
      */
     size_t getMaxBlockSize();
@@ -69,7 +69,7 @@ public:
     /**
      * @brief Sets the maximum decoder block size.
      * @param mbs Block size in bytes.
-     * Limits how far readSpace() may extend into the reserve region.
+     * Stored for getMaxBlockSize() only. The buffer itself does not limit readSpace() by it.
      */
     void setMaxBlocksize(uint32_t mbs);
 
