@@ -11,6 +11,6 @@
 | [Provenance](PROVENANCE.md) | Source revisions and imported components. |
 | [Licenses](LICENSES.md) | Component notices and the documented Helix source chain. |
 | [Known limits](LIMITATIONS.md) | Target support, playback limitations and example scope. |
-| [Release notes](releases/v0.3.0.md) | Changes, upgrade notes and the fixed dependency URL. Earlier: [v0.2.0](releases/v0.2.0.md). |
+| [Release notes](releases/v0.4.0.md) | Changes, upgrade notes and the fixed dependency URL. Earlier: [v0.3.0](releases/v0.3.0.md), [v0.2.0](releases/v0.2.0.md). |
 
 The API contracts are also documented in [Audio.h](../src/Audio.h) and [AudioOutputMixer.h](../src/AudioOutputMixer.h).

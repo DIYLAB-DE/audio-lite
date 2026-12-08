@@ -142,6 +142,7 @@ public:
      * @param MCLK Optional master clock, default I2S_GPIO_UNUSED.
      * @return true on successful initialization.
      * Configure DMA geometry and any effect before this call, then call it once before playback from the host task. Check the result before connecting a source. The Audio instance must reside in internal RAM and PSRAM must be available.
+     * MCLK runs at 256 times the output rate. On ESP32-P4 all I2S clocks come from the audio PLL, which the instance retunes on every rate change. Do not use the audio PLL for another peripheral at the same time.
      */
     bool setPinout(uint8_t BCLK, uint8_t LRC, uint8_t DOUT, int8_t MCLK = I2S_GPIO_UNUSED);
 

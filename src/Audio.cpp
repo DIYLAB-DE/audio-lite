@@ -6507,7 +6507,12 @@ bool Audio::i2sConfig() {
     m_i2sStdCfg.gpio_cfg.invert_flags.bclk_inv = false;
     m_i2sStdCfg.gpio_cfg.invert_flags.ws_inv = false;
     m_i2sStdCfg.clk_cfg.sample_rate_hz = m_i2sItems.sampleRate;
+    // The default source divides MCLK fractionally from a fixed clock (40 MHz crystal on ESP32-P4 before revision 3.0, PLL_F160M otherwise), so MCLK periods alternate between two lengths and BCLK and WS follow. With the audio PLL the driver tunes the PLL to an integer multiple of MCLK and divides by an integer, so the periods stay constant for DACs that derive their conversion clock from MCLK. The driver also needs a source clock above twice MCLK, which the 40 MHz crystal cannot provide for 88.2 and 96 kHz. reconfigI2S() keeps this source on every rate change. ESP32-S3 has no audio PLL and keeps the default source.
+#if SOC_I2S_SUPPORTS_APLL
+    m_i2sStdCfg.clk_cfg.clk_src = I2S_CLK_SRC_APLL;
+#else
     m_i2sStdCfg.clk_cfg.clk_src = I2S_CLK_SRC_DEFAULT;
+#endif
     m_i2sStdCfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
     result = i2s_channel_init_std_mode(m_i2sTxHandle, &m_i2sStdCfg);
     if (result != ESP_OK) {

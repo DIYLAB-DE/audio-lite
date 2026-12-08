@@ -23,7 +23,7 @@ Review [platformio.ini](platformio.ini) for your board's flash and PSRAM configu
 pio run -d EXAMPLES/WebStream
 ```
 
-The library dependency points to the checkout two directories above. This uses the current checkout. Check out `v0.3.0` to build the fixed release.
+The library dependency points to the checkout two directories above. This uses the current checkout. Check out `v0.4.0` to build the fixed release.
 
 ## Behavior
 

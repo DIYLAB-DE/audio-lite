@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0 - 2026-12-08
+
+On ESP32-P4 all I2S clocks come from the audio PLL. MCLK, BCLK and WS are divided from it by an integer, so their period no longer alternates. ESP32-S3 is unchanged.
+
+- On ESP32-P4 the I2S driver tunes the audio PLL to an integer multiple of MCLK on every sample-rate change. Before, MCLK was divided fractionally from the 40 MHz crystal on P4 before revision 3.0 and from a 160 MHz PLL from revision 3.0 on. Its period alternated between two lengths, for example 75 and 100 ns at 44.1 kHz on P4 before revision 3.0, and BCLK and WS followed. A DAC that derives its conversion clock from MCLK could play distorted.
+- On ESP32-P4 before revision 3.0, 88.2 and 96 kHz output becomes possible. Before, the ESP-IDF driver rejected these rates because the crystal is too slow for them, and the output kept the previous rate.
+- The audio PLL runs at one frequency only. Do not use it for another peripheral at the same time.
+- ESP32-S3 has no audio PLL and keeps its clock source.
+
+See [release notes](docs/releases/v0.4.0.md) and [known limits](docs/LIMITATIONS.md).
+
 ## 0.3.0 - 2026-12-05
 
 Local files are read ahead in a dedicated task, so 96 kHz WAV and FLAC files no longer stall. A local file that was paused before a stop or a track change is now closed, and all library messages are English.

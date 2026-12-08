@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Documentation](README.md) · [Getting started](GETTING_STARTED.md) · [Examples](../EXAMPLES/README.md) · [Upstream differences](UPSTREAM.md)
 
-The public interface is declared in [Audio.h](../src/Audio.h). PCM effect contracts are in [AudioOutputMixer.h](../src/AudioOutputMixer.h). This page describes the `0.3.0` API. Upstream examples may call methods that are private or absent in this fork.
+The public interface is declared in [Audio.h](../src/Audio.h). PCM effect contracts are in [AudioOutputMixer.h](../src/AudioOutputMixer.h). This page describes the `0.4.0` API. Upstream examples may call methods that are private or absent in this fork.
 
 ## Execution model
 
@@ -19,7 +19,7 @@ Most `audio_info_callback` events are queued and dispatched by `loop()`. `evt_lo
 | Method | Contract |
 | --- | --- |
 | `Audio(uint8_t i2sPort = I2S_NUM_0)` | Creates the instance and synchronization primitives. |
-| `setPinout(BCLK, LRC, DOUT, MCLK = I2S_GPIO_UNUSED)` | Configures I2S, allocates buffers and starts the audio task. Returns success. Call once and check the result. |
+| `setPinout(BCLK, LRC, DOUT, MCLK = I2S_GPIO_UNUSED)` | Configures I2S, allocates buffers and starts the audio task. Returns success. Call once and check the result. MCLK runs at 256 times the output rate. On ESP32-P4 all I2S clocks come from the audio PLL, which the instance retunes on every rate change. Do not use the audio PLL for another peripheral at the same time, see [known limits](LIMITATIONS.md). |
 | `setOutputEffect(AudioOutputEffect &effect)` | Registers the optional final effect before `setPinout()`. Reserves 2048 bytes of PSRAM. Returns false if registration is too late or allocation fails. |
 | `setConnectionTimeout(httpMs, tlsMs)` | Connection timeouts in milliseconds. A zero argument leaves that timeout unchanged. |
 | `connecttohost(url, user = nullptr, pwd = nullptr)` | Replaces the source with HTTP/HTTPS playback. Optional Basic authentication. Successful connection setup is not decoder validation. |
