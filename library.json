@@ -1,6 +1,6 @@
 {
   "name": "audio-lite",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Audio playback library for Arduino on ESP32-S3 and ESP32-P4, using ESP-IDF internals. Shared decoders, streaming and separate PCM hooks with an optional output mixer.",
   "keywords": "audio, i2s, esp32, esp32-s3, esp32-p4, mp3, aac, m4a, flac, vorbis, wav, streaming",
   "authors": [
@@ -45,6 +45,7 @@
       "docs/releases/v0.2.0.md",
       "docs/releases/v0.3.0.md",
       "docs/releases/v0.4.0.md",
+      "docs/releases/v0.4.1.md",
       "EXAMPLES/",
       "CHANGELOG.md"
     ],

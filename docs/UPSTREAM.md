@@ -39,6 +39,7 @@ These are concrete changes in the documented fork history, not a general claim t
 | Local read size | Expose `AUDIO_SD_READ_CHUNK_SIZE`, default 8192 bytes, for reads in `loop()`. RetroRadio and Picardio use a 4096-byte configuration. A reader task reads ahead in `AUDIO_FILE_READER_CHUNK_SIZE` blocks, default 32768 bytes, after header parsing. |
 | I2S clock on ESP32-P4 | Take all I2S clocks from the audio PLL, which the driver tunes to an integer multiple of MCLK, so MCLK, BCLK and WS are divided by an integer. This also allows 88.2 and 96 kHz on P4 before revision 3.0. ESP32-S3 keeps the default source. |
 | Native FLAC seek synchronization | The RetroRadio follow-up corrects absolute target mapping and commits position/sample counters after synchronization. It does not resolve every SD timing issue. |
+| WAV duration | Take a WAV file's duration from its own format chunk, so it does not depend on the stream that played before. Seeks in the file are limited by this duration. |
 
 Source project commits and affected files are listed in [provenance](PROVENANCE.md). See [known limits](LIMITATIONS.md) before choosing a target or planning deployment.
 

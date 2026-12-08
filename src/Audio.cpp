@@ -1483,9 +1483,8 @@ int Audio::readWavHeader(uint8_t* data, size_t len) {
             m_audioDataSize = m_audioFileSize - m_rwh.headerSize;
         }
 
-        m_audioFileDuration = m_audioDataSize / (getSampleRate() * getChannels());
-        if (getBitsPerSample() == 16)
-            m_audioFileDuration /= 2;
+        // getSampleRate(), getChannels() and getBitsPerSample() still return the previous stream's values here. setDecoderItems() adopts this file's values with its first decoded block. The duration therefore uses the fmt chunk bitrate in bits per second, rounded to whole seconds.
+        m_audioFileDuration = m_nominalBitrate ? (uint32_t)(((uint64_t)m_audioDataSize * 8 + m_nominalBitrate / 2) / m_nominalBitrate) : 0;
         info(*this, evt_info, "Duration (s): {}", m_audioFileDuration);
         return 4;
     }

@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Documentation](README.md) · [Getting started](GETTING_STARTED.md) · [API](API.md) · [Examples](../EXAMPLES/README.md)
 
-Known limitations of version `0.4.0` are listed below.
+Known limitations of version `0.4.1` are listed below.
 
 - Playback quality depends on the board, storage, networking and how frequently the application services `audio.loop()`. Local files depend on `loop()` only for header parsing, seeks and EOF handling, since an internal reader task refills them. Web sources still depend on `loop()` throughout. Successful compilation does not establish uninterrupted sound.
 - The local-file reader task accesses the mounted filesystem from its own task. The filesystem driver must permit access from several tasks. Sustained card throughput still limits the highest playable rate.

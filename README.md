@@ -6,7 +6,7 @@ An audio playback library for **ESP32-S3 and ESP32-P4 with PSRAM and external I2
 
 audio-lite is a modified version of **[ESP32-audioI2S by Wolle / schreibfaul1](https://github.com/schreibfaul1/ESP32-audioI2S)**. It builds on his streaming, container parsing and decoder integration work. The documented upstream baseline is version 3.4.7, commit [`59bf36b`](https://github.com/schreibfaul1/ESP32-audioI2S/tree/59bf36b214580ad2d1157748cd0268c9376d6640).
 
-**Version: [`0.4.0`](https://github.com/DIYLAB-DE/audio-lite/tree/v0.4.0).** Pin the exact tag for reproducible application builds. Read the [release notes](docs/releases/v0.4.0.md) and [known limits](docs/LIMITATIONS.md).
+**Version: [`0.4.1`](https://github.com/DIYLAB-DE/audio-lite/tree/v0.4.1).** Pin the exact tag for reproducible application builds. Read the [release notes](docs/releases/v0.4.1.md) and [known limits](docs/LIMITATIONS.md).
 
 ## What it provides
 
@@ -34,7 +34,7 @@ For an existing project, pin the release:
 
 ```ini
 lib_deps =
-    https://github.com/DIYLAB-DE/audio-lite.git#v0.4.0
+    https://github.com/DIYLAB-DE/audio-lite.git#v0.4.1
 ```
 
 Remove any competing `lib/audio-lite` copy from that application. The tag remains fixed. A later library change gets a new version and a new tag. For local library development, see [Getting started](docs/GETTING_STARTED.md).

@@ -18,12 +18,12 @@ Start with an [example](../EXAMPLES/README.md), or pin the release in your proje
 
 ```ini
 lib_deps =
-    https://github.com/DIYLAB-DE/audio-lite.git#v0.4.0
+    https://github.com/DIYLAB-DE/audio-lite.git#v0.4.1
 ```
 
 Do not keep another copy under the application's `lib/audio-lite`. Avoid simultaneously linking ESP32-audioI2S and audio-lite, since both expose an `Audio` class and overlapping decoder symbols.
 
-The fixed tag `v0.4.0` selects this release. Pinning a Git tag selects library source, not the PlatformIO platform or board configuration. Pin those separately too. For local library development, replace the Git URL with `audio-lite=symlink:///absolute/path/to/audio-lite`. The examples inside a clone use `symlink://../..` so they build that checkout.
+The fixed tag `v0.4.1` selects this release. Pinning a Git tag selects library source, not the PlatformIO platform or board configuration. Pin those separately too. For local library development, replace the Git URL with `audio-lite=symlink:///absolute/path/to/audio-lite`. The examples inside a clone use `symlink://../..` so they build that checkout.
 
 ## Initialization and ownership
 

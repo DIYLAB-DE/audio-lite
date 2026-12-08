@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.1 - 2026-12-08
+
+WAV files report their real duration. Before, the duration depended on the stream that played before the file.
+
+- `getAudioFileDuration()` of a WAV file comes from the size of its data chunk and the bitrate in its format chunk. Before, the library used the sample rate, channel count and bit depth of the previous stream, because the output takes over the new format only with the first decoded block. A 20 s file at 96 kHz played after a 48 kHz stream reported 39 s, a 10 s file at 44.1 kHz played after a 96 kHz file reported 4 s.
+- 24- and 32-bit files were wrong after any stream, mono and 8-bit files after a stereo or 16-bit stream. The duration is now rounded to whole seconds. Before, it was truncated, and a file of exactly 10 s reported 9 s even with an unchanged format.
+- `setTimeOffset()` limits a seek by this duration. A seek inside the real length of a WAV file no longer stops playback. After a seek, the playback time is recalculated from the duration and now matches the position in the file.
+- The error was present since 0.2.0. The public API and the library's messages are unchanged.
+
+See [release notes](docs/releases/v0.4.1.md) and [known limits](docs/LIMITATIONS.md).
+
 ## 0.4.0 - 2026-12-08
 
 On ESP32-P4 all I2S clocks come from the audio PLL. MCLK, BCLK and WS are divided from it by an integer, so their period no longer alternates. ESP32-S3 is unchanged.

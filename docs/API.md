@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Documentation](README.md) · [Getting started](GETTING_STARTED.md) · [Examples](../EXAMPLES/README.md) · [Upstream differences](UPSTREAM.md)
 
-The public interface is declared in [Audio.h](../src/Audio.h). PCM effect contracts are in [AudioOutputMixer.h](../src/AudioOutputMixer.h). This page describes the `0.4.0` API. Upstream examples may call methods that are private or absent in this fork.
+The public interface is declared in [Audio.h](../src/Audio.h). PCM effect contracts are in [AudioOutputMixer.h](../src/AudioOutputMixer.h). This page describes the `0.4.1` API. Upstream examples may call methods that are private or absent in this fork.
 
 ## Execution model
 
