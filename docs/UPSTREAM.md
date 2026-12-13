@@ -40,6 +40,7 @@ These are concrete changes in the documented fork history, not a general claim t
 | I2S clock on ESP32-P4 | Take all I2S clocks from the audio PLL, which the driver tunes to an integer multiple of MCLK, so MCLK, BCLK and WS are divided by an integer. This also allows 88.2 and 96 kHz on P4 before revision 3.0. ESP32-S3 keeps the default source. |
 | Native FLAC seek synchronization | The RetroRadio follow-up corrects absolute target mapping and commits position/sample counters after synchronization. It does not resolve every SD timing issue. |
 | WAV duration | Take a WAV file's duration from its own format chunk, so it does not depend on the stream that played before. Seeks in the file are limited by this duration. |
+| WAV payload and extended header | Take the payload size from the data chunk, limited to the bytes the file holds, so a file plays to its end. Accept the extended format header `WAVE_FORMAT_EXTENSIBLE` when its subformat is integer PCM. |
 
 Source project commits and affected files are listed in [provenance](PROVENANCE.md). See [known limits](LIMITATIONS.md) before choosing a target or planning deployment.
 

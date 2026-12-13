@@ -29,6 +29,7 @@ These are project revisions identifying the origin of imported code, not release
 - The local-file reader task is original shared-library work in `src/Audio.{h,cpp}` and `src/AudioConfig.h`. It was not imported from an application revision.
 - The audio PLL as I2S clock source on chips that have one is shared-library work in `src/Audio.cpp`. It implements a proposal from a clock analysis in the RetroRadioTab5 project and was not imported from an application revision.
 - The WAV duration from the file's own format chunk is shared-library work in `src/Audio.cpp`. It was not imported from an application revision.
+- The WAV payload size from the data chunk and the extended WAV format header are shared-library work in `src/Audio.cpp` and `src/audiolib_structs.hpp`. They were not imported from an application revision.
 - The standalone examples are original audio-lite project code. No audio media are bundled.
 
 The P4 references did not replace the newer S3 decoder files. Component origins and terms, including the Helix import chain, are documented in [licenses](LICENSES.md).

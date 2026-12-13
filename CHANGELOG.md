@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0 - 2026-12-13
+
+WAV files with the extended format header play, and every WAV file plays to the end of its data chunk.
+
+- WAV files with the extended format header `WAVE_FORMAT_EXTENSIBLE` play when their samples are integer PCM. Some encoders write this header for high-resolution files, ffmpeg for example for 24- and 32-bit files and for 96 kHz. Before, such files stopped at the header with `format code is not 1 (PCM)`.
+- Float samples and other subformats still stop at the header, now with `WAVE_FORMAT_EXTENSIBLE subformat is not PCM`. An incomplete extended header stops with `WAVE_FORMAT_EXTENSIBLE fmt chunk is incomplete`. WAV files with more than two channels are still rejected.
+- The payload of a WAV file has the size of its data chunk. Before, the library subtracted 44 bytes from it, so every WAV file ended 44 bytes early, about 0.25 ms at 44.1 kHz 16-bit stereo, and a data chunk below 44 bytes was read as almost 4 GB.
+- A WAV file that holds fewer bytes than its data chunk declares ends at its real end and reports its real duration. A seek into the last 44 bytes of a file is no longer rejected.
+- Both errors were present since 0.2.0. The public API is unchanged.
+
+See [release notes](docs/releases/v0.5.0.md) and [known limits](docs/LIMITATIONS.md).
+
 ## 0.4.1 - 2026-12-08
 
 WAV files report their real duration. Before, the duration depended on the stream that played before the file.

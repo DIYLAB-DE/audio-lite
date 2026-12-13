@@ -1371,6 +1371,7 @@ int Audio::readWavHeader(uint8_t* data, size_t len) {
     if (m_controlCounter == 0) {
         m_rwh.cs = 0;
         m_rwh.bts = 0;
+        m_rwh.extensible = false;
         m_controlCounter++;
         if ((*data != 'R') || (*(data + 1) != 'I') || (*(data + 2) != 'F') || (*(data + 3) != 'F')) {
             AUDIO_LOG_ERROR("file has no RIFF tag");
@@ -1445,11 +1446,13 @@ int Audio::readWavHeader(uint8_t* data, size_t len) {
             stopSong();
             return -1;
         }
-        if (fc != 1) {
+        // 0xFFFE is WAVE_FORMAT_EXTENSIBLE. Its subformat in the fmt extension decides whether the samples are integer PCM, checked in the next step.
+        if (fc != 1 && fc != 0xFFFE) {
             AUDIO_LOG_ERROR("format code is not 1 (PCM)");
             stopSong();
             return -1;
         }
+        m_rwh.extensible = (fc == 0xFFFE);
         m_decoder->setRawBlockParams(ch, sr, bps, 0, 0);
         m_nominalBitrate = ch * sr * bps;
         m_rwh.headerSize += 16;
@@ -1458,6 +1461,20 @@ int Audio::readWavHeader(uint8_t* data, size_t len) {
 
     if (m_controlCounter == 6) {
         m_controlCounter++;
+        if (m_rwh.extensible) {
+            // The 24-byte extension holds cbSize, valid bits per sample, channel mask and the 16-byte subformat GUID. Only KSDATAFORMAT_SUBTYPE_PCM is decoded, float and compressed subformats are not. Bits per sample is the container width the decoder reads. Fewer valid bits leave zero padding in the low bits.
+            static const uint8_t pcmSubformat[16] = {0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71};
+            if (m_rwh.bts < 24 || len < 24 || (*(data + 0) + (*(data + 1) << 8)) < 22) {
+                AUDIO_LOG_ERROR("WAVE_FORMAT_EXTENSIBLE fmt chunk is incomplete");
+                stopSong();
+                return -1;
+            }
+            if (memcmp(data + 8, pcmSubformat, 16) != 0) {
+                AUDIO_LOG_ERROR("WAVE_FORMAT_EXTENSIBLE subformat is not PCM");
+                stopSong();
+                return -1;
+            }
+        }
         m_rwh.headerSize += m_rwh.bts;
         return m_rwh.bts; // Skip the remainder of the fmt chunk.
     }
@@ -1478,7 +1495,9 @@ int Audio::readWavHeader(uint8_t* data, size_t len) {
         size_t cs = *(data + 0) + (*(data + 1) << 8) + (*(data + 2) << 16) + (*(data + 3) << 24); // Chunk size.
         m_rwh.headerSize += 4;
         if (cs) {
-            m_audioDataSize = cs - 44;
+            // cs counts the payload alone. Playback ends only when the read position reaches m_audioDataSize, so a file that holds less than its data chunk declares is limited to its real length.
+            const size_t available = m_audioFileSize > m_rwh.headerSize ? m_audioFileSize - m_rwh.headerSize : 0;
+            m_audioDataSize = available && cs > available ? available : cs;
         } else { // Some files leave the size empty.
             m_audioDataSize = m_audioFileSize - m_rwh.headerSize;
         }

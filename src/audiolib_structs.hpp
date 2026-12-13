@@ -370,6 +370,7 @@ struct rwh_t {
     size_t headerSize;
     uint32_t cs = 0;
     uint8_t bts = 0;
+    bool extensible = false; // Format code 0xFFFE, the fmt extension holds the subformat.
 };
 
 /**
